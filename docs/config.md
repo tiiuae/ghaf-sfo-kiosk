@@ -103,8 +103,9 @@ Three things worth knowing, because none of them is visible in the JSON:
   (Escape is a convenience — a layer-shell surface has no keyboard focus until it is clicked.)
 - **The confirm button is dead for the first 600 ms**, and visibly dimmed while it is. A double tap
   is roughly 250–500 ms, so a second contact from the same gesture cannot reach it. The card also
-  sits at the bottom of the surface, where the grid never puts a tile, so a second tap at the
-  button's own coordinates lands on the dimmed area and cancels. Two guarantees rather than one:
+  sits at the bottom of the surface, where the grid never puts a tile and SFO's one confirming
+  member, Clear, sits at the top of its arc, so a second tap at the button's own coordinates lands
+  on the dimmed area and cancels. Two guarantees rather than one:
   the geometric half would not survive a future layout change.
 
 `confirm` on a `menu` trigger, or on a button whose action did not resolve, is ignored with a
@@ -133,7 +134,7 @@ output and on how many members there are — a projector gets a smaller one, and
 past that rather than letting two icons overlap. The kiosk logs what it settled on:
 
 ```
-menu "settings": 4 member(s), radius 280 on a 1920x1080 output
+menu "settings": 5 member(s), radius 361 on a 1920x1080 output
 ```
 
 ### There is no exit button

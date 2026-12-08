@@ -20,17 +20,17 @@ change there, not here.
 │ SFO                 12:45              ▂▄   87%    │  status bar
 ├────────────────────────────────────────────────────┤
 │                                                    │
-│    ┏━━━━━━━━━━┓  ┏━━━━━━━━━━┓  ┏━━━━━━━━━━┓        │  the grid: the work
-│    ┃    ◉     ┃  ┃    ▶     ┃  ┃    ✕     ┃        │
-│    ┃   Plan   ┃  ┃  Launch  ┃  ┃  Clear   ┃        │
-│    ┗━━━━━━━━━━┛  ┗━━━━━━━━━━┛  ┗━━━━━━━━━━┛        │
+│          ┏━━━━━━━━━━┓      ┏━━━━━━━━━━┓            │  the grid: the work
+│          ┃    ◉     ┃      ┃    ▶     ┃            │
+│          ┃   Plan   ┃      ┃  Launch  ┃            │
+│          ┗━━━━━━━━━━┛      ┗━━━━━━━━━━┛            │
 │                                                    │
-│  (⚙)                                               │  a corner menu:
+│  (⚙)                                          (⇄)  │  corner menus:
 └────────────────────────────────────────────────────┘  everything else
 ```
 
-The trigger fans its members out along a quarter arc bounded by the left and bottom edges. Which
-buttons are in the grid and which are behind the trigger is a decision in the config, not here — see
+Each trigger fans its members out along a quarter arc bounded by its own two screen edges. Which
+buttons are in the grid and which are behind a trigger is a decision in the config, not here — see
 [Menus](docs/config.md#menus). The arc arithmetic lives in `src/radial.rs` with no GTK in it, so
 "every member stays on screen" and "no two icons touch" are unit tests rather than something you
 check by looking at one laptop.

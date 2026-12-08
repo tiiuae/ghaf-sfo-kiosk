@@ -21,9 +21,9 @@ silent rather than loud.
 
 `src/config.rs` — the contract with `ghaf-sfo-laptop`:
 
-- `examples/sfo.json` parses with **every** action resolved, and splits into exactly the three grid
-  buttons and three menu members the product ships — the split, not a bare count, because a
-  regression that swept every button into the menu would keep the total right;
+- `examples/sfo.json` parses with **every** action resolved, and splits into exactly the two grid
+  buttons and the Settings and Transfer members the product ships — the split, not a bare count,
+  because a regression that swept every button into a menu would keep the total right;
 - one malformed button does not stop the others parsing;
 - the `givc-app` argv is built exactly as ghaf's own launchers build it, asserted element by element;
 - a `version` from the future is refused rather than half-understood;
@@ -40,7 +40,7 @@ silent rather than loud.
 - no two icon circles come closer than the minimum gap — the property that decides whether the arc
   looks deliberate or crowded, and the reason the radius grows past the output's share when there are
   many members;
-- the shipped SFO arc clears the button grid on the laptop panel, which is the constraint that
+- both shipped SFO arcs clear the button grid on the laptop panel, which is the constraint that
   actually bounds the radius on the smallest output the product ships on;
 - a bottom-right fan stays inside its box, opens up and to the left, and no two of its boxes overlap;
 - a member takes no pointer input until it has arrived, and none while closing;
@@ -65,7 +65,8 @@ grid, the banner, and that Super+Q does nothing.
 The corner menu is worth walking by steps rather than by impression, because two of these fail in
 ways that look like nothing at all:
 
-1. Three tiles in one row, a trigger bottom-left, and **nothing** in the bottom-right corner.
+1. Two tiles in one row and a trigger in each bottom corner: Settings left, Transfer right. Walk
+   steps 2–4 on both.
 2. Click the trigger — the members fan out staggered, the rest of the surface dims, and the trigger
    takes its `:checked` styling. It keeps its own icon; it does not become an ✕.
 3. Escape closes it. Re-open, click the dimmed area — closes. Re-open, click the trigger — closes.

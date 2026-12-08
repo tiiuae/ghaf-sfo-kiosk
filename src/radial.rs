@@ -641,18 +641,23 @@ mod tests {
         }
     }
 
-    /// The shipped SFO arc: Network, Update, Lock, Power, on the laptop's own
-    /// panel. The grid is three 280px tiles with 36px gaps, centred -- so it
-    /// starts at x=504 and the fan must not reach it.
+    /// The shipped SFO fans, five Settings members and four Transfer, on the
+    /// laptop's own panel. The grid is two 328px tiles (280 + padding) with a
+    /// 36px gap, centred.
     #[test]
-    fn the_sfo_arc_clears_the_grid_on_the_laptop_panel() {
-        let g = Geometry::new(4, (1920.0, 1080.0));
-        let grid_left = (1920.0 - (3.0 * 280.0 + 2.0 * 36.0)) / 2.0;
-        assert!(
-            g.width <= grid_left,
-            "fan is {:.0} wide but the leftmost tile starts at {grid_left:.0}",
-            g.width
-        );
+    fn the_sfo_arcs_clear_the_grid_on_the_laptop_panel() {
+        let screen = (1920.0, 1080.0);
+        let margin = (1920.0 - (2.0 * 328.0 + 36.0)) / 2.0;
+        for (name, g) in [
+            ("settings", Geometry::new(5, screen)),
+            ("transfer", Geometry::bottom_right(4, screen)),
+        ] {
+            assert!(
+                g.width <= margin,
+                "{name} fan is {:.0} wide but the grid is {margin:.0} from the edge",
+                g.width
+            );
+        }
     }
 
     #[test]

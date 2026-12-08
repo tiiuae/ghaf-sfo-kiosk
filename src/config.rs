@@ -796,24 +796,38 @@ mod tests {
         let k = load(&p).expect("examples/sfo.json must parse");
 
         // The SPLIT, not a bare count: a regression sweeping every button into
-        // the menu, or none of them, still totals seven.
+        // the menus, or none of them, keeps the total.
         assert_eq!(
             k.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
-            ["plan", "launch", "clear"],
-            "the mission workflow stays in the grid"
+            ["plan", "launch"],
+            "the two applications stay in the grid"
         );
-        assert_eq!(k.menus.len(), 1, "one corner menu");
-        assert_eq!(k.menus[0].trigger.id, "settings");
+        let menus: Vec<(&str, Vec<&str>)> = k
+            .menus
+            .iter()
+            .map(|m| {
+                (
+                    m.trigger.id.as_str(),
+                    m.items.iter().map(|b| b.id.as_str()).collect(),
+                )
+            })
+            .collect();
         assert_eq!(
-            k.menus[0]
-                .items
-                .iter()
-                .map(|b| b.id.as_str())
-                .collect::<Vec<_>>(),
-            ["network", "update", "power"],
+            menus,
+            [
+                (
+                    "settings",
+                    vec!["network", "set-time", "update", "lock", "power"]
+                ),
+                (
+                    "transfer",
+                    vec!["export", "export-missions", "import-missions", "clear"]
+                ),
+            ],
             "arc order is config order, nearest the corner first"
         );
-        for b in k.buttons.iter().chain(&k.menus[0].items) {
+        let members = || k.menus.iter().flat_map(|m| &m.items);
+        for b in k.buttons.iter().chain(members()) {
             assert!(
                 !matches!(b.action, Action::Unsupported { .. }),
                 "button {:?} did not resolve",
@@ -827,7 +841,7 @@ mod tests {
         let asks: Vec<&str> = k
             .buttons
             .iter()
-            .chain(&k.menus[0].items)
+            .chain(members())
             .filter(|b| b.confirm.is_some())
             .map(|b| b.id.as_str())
             .collect();
