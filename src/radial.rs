@@ -170,6 +170,12 @@ fn radius_for(monitor: (f64, f64), angles: &[f64]) -> f64 {
 const DURATION_MS: f64 = 220.0;
 const STAGGER_MS: f64 = 40.0;
 
+/// A collapsed member covers the trigger and takes clicks even at opacity 0,
+/// so it is dead until it has arrived, and for the whole close.
+fn takes_taps(opening: bool, p: f64) -> bool {
+    opening && p >= 1.0
+}
+
 #[derive(Clone)]
 pub struct Fan {
     /// Add this to the overlay ABOVE the scrim.
@@ -366,6 +372,11 @@ where
             let mine = generation.get().wrapping_add(1);
             generation.set(mine);
 
+            // Now, not on the first tick: a tap can land in between. Keys still activate.
+            for s in sats.iter() {
+                s.set_can_target(false);
+            }
+
             if opening {
                 scrim.add_css_class("kiosk-scrim-open");
                 scrim.set_can_target(true);
@@ -421,6 +432,7 @@ where
                         collapsed.1 + (ty - collapsed.1) * travelled,
                     );
                     s.set_opacity(if opening { p } else { 1.0 - p });
+                    s.set_can_target(takes_taps(opening, p));
                 }
 
                 if ms >= total {
@@ -469,6 +481,7 @@ fn settle(
         let (x, y) = if opening { targets[i] } else { collapsed };
         fixed.move_(s, x, y);
         s.set_opacity(if opening { 1.0 } else { 0.0 });
+        s.set_can_target(takes_taps(opening, 1.0));
         s.set_visible(opening);
     }
 }
@@ -671,6 +684,44 @@ mod tests {
                         dx >= ITEM_W - 0.5 || dy >= ITEM_H - 0.5,
                         "{members} members, {screen:?}: boxes only dx={dx:.0} dy={dy:.0} apart"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_member_takes_no_taps_until_it_has_arrived() {
+        for p in [0.0, 0.1, 0.5, 0.99] {
+            assert!(!takes_taps(true, p), "opening at {p} took a tap");
+        }
+        assert!(takes_taps(true, 1.0));
+        for p in [0.0, 0.5, 1.0] {
+            assert!(!takes_taps(false, p), "closing at {p} took a tap");
+        }
+    }
+
+    /// Why "arrived" can stand in for "clear of the trigger".
+    #[test]
+    fn an_arrived_member_box_is_clear_of_the_trigger() {
+        let half = TRIGGER_DIAMETER / 2.0;
+        for screen in SCREENS {
+            for members in 1..=6 {
+                for g in [
+                    Geometry::new(members, screen),
+                    Geometry::bottom_right(members, screen),
+                ] {
+                    let (tx, ty) = g.trigger;
+                    for (cx, cy) in g.items.iter().copied() {
+                        let left = cx - ITEM_W / 2.0;
+                        let top = cy - ICON_DIAMETER / 2.0;
+                        let apart_x = left >= tx + half || left + ITEM_W <= tx - half;
+                        let apart_y = top >= ty + half || top + ITEM_H <= ty - half;
+                        assert!(
+                            apart_x || apart_y,
+                            "{members} members, {screen:?}: box at ({left}, {top}) \
+                             overlaps the trigger at ({tx}, {ty})"
+                        );
+                    }
                 }
             }
         }

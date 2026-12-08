@@ -42,7 +42,9 @@ silent rather than loud.
   many members;
 - the shipped SFO arc clears the button grid on the laptop panel, which is the constraint that
   actually bounds the radius on the smallest output the product ships on;
-- a bottom-right fan stays inside its box, opens up and to the left, and no two of its boxes overlap.
+- a bottom-right fan stays inside its box, opens up and to the left, and no two of its boxes overlap;
+- a member takes no pointer input until it has arrived, and none while closing;
+- an arrived member's box never overlaps the trigger, which is why "arrived" is a safe gate.
 
 ## 2. A real compositor, no device
 
@@ -67,6 +69,7 @@ ways that look like nothing at all:
 2. Click the trigger — the members fan out staggered, the rest of the surface dims, and the trigger
    takes its `:checked` styling. It keeps its own icon; it does not become an ✕.
 3. Escape closes it. Re-open, click the dimmed area — closes. Re-open, click the trigger — closes.
+   Double-click the trigger fast, twenty times: the fan ends closed every time and no member fires.
 4. With the fan **closed**, Tab must never land on a member, and a click where a member would be must
    hit whatever is underneath. An opacity-0 `Fixed` child is still focusable and still clickable, so
    this is the regression to watch for.
