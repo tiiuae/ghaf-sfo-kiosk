@@ -56,6 +56,7 @@ binary, so every real button simply stays in the grid.
   "tile_image": "/nix/store/…/plan.png", // optional; see `tile_image` below
   "menu": "settings",                 // optional; see "Menus" below
   "confirm": { ... },                 // optional; see "Asking first" below
+  "progress": { ... },                // optional; see "Showing progress" below
   "action": { ... }
 }
 ```
@@ -90,25 +91,99 @@ A button that cannot be undone should not act on the press. `confirm` puts a car
 
 Absent — the default, and what every button did before this existed — the press acts immediately.
 
-It is an **in-window overlay, not a dialog**, for the reason in `ui.rs`: any other `gtk::Window`
-becomes an xdg_toplevel floating above the kiosk and listed in alt-tab. The card is stacked above
-the grid and above any fan.
+It is **drawn by the kiosk, not a dialog**, for the reason in `ui.rs`: any other `gtk::Window`
+becomes an xdg_toplevel, listed in alt-tab. The card is on the kiosk's floating surface (see
+[`layer-shell-notes.md`](layer-shell-notes.md)), above the grid and above any fan.
 
-Three things worth knowing, because none of them is visible in the JSON:
+Four things worth knowing, because none of them is visible in the JSON:
 
 - **It appears on every output.** The same button's card on two screens opens, cancels and confirms
   as one, the way a menu already does. Confirming on either screen runs the action exactly once.
 - **Dismissal only ever cancels.** The cancel button, a tap on the dimmed area, and Escape all
   cancel; nothing but the confirm button acts. A stray tap is therefore always the safe outcome.
-  (Escape is a convenience — a layer-shell surface has no keyboard focus until it is clicked.)
+- **It shows over whatever application is open**, and dims it; while it is up it has every touch.
 - **The confirm button is dead for the first 600 ms**, and visibly dimmed while it is. A double tap
   is roughly 250–500 ms, so a second contact from the same gesture cannot reach it. The card also
-  sits at the bottom of the surface, where the grid never puts a tile, so a second tap at the
-  button's own coordinates lands on the dimmed area and cancels. Two guarantees rather than one:
+  sits at the bottom of the surface, where the grid never puts a tile and SFO's one confirming
+  member, Clear, sits at the top of its arc, so a second tap at the button's own coordinates lands
+  on the dimmed area and cancels. Two guarantees rather than one:
   the geometric half would not survive a future layout change.
 
 `confirm` on a `menu` trigger, or on a button whose action did not resolve, is ignored with a
 warning — neither runs anything, so there would be nothing to confirm.
+
+### `progress` — showing progress
+
+A job that takes a while, or whose outcome matters, can show a progress bar: a card under the tiles
+with the button's label, a bar, a percentage, what the job is doing, and how it ended. The card and
+the banner show over whatever application is open, and are not in its way: a touch on either goes
+to what is under it.
+
+```jsonc
+"progress": {
+  "host": "flatpak-vm",               // the VM running the job
+  "port": 9957,                       // its status socket
+  "job": "clear"                      // the name the job reports under: [a-z0-9-]+
+}
+```
+
+Absent — the default — there is no bar and the button behaves exactly as before.
+
+**The bar shows only what the job itself reports.** GIVC starts a job and returns nothing, so the
+kiosk asks the status socket in the job's VM (`modules/services/action-status` in ghaf-sfo-laptop)
+four times a second for the first five seconds, then once a second. One request, one reply:
+
+```
+→ clear
+← 8f3a… running 60 Removing mission files (96 of 160)
+```
+
+The reply is `none` before the job's first run, otherwise
+`<run> <running|done|failed|cancelled> <percent|-> <text>`; an outcome becomes `done-closed`,
+`failed-closed` or `cancelled-closed` once the job itself is over. `<run>` is new for every run: the
+kiosk reads it once _before_ starting the job, so the previous run's `done` is never taken for this
+one's.
+
+The job is still **started through GIVC, exactly as without `progress`** — the socket is read-only
+and can start nothing. What changes is who says how it ended:
+
+| The bar says  | When                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------ |
+| a percentage  | the job reported one; it pulses while the job has none to give                             |
+| **Done**      | the job reported `done`; its text is shown, then the card folds away                       |
+| **Failed**    | the job reported `failed`, or GIVC could not start it; the error banner says so too        |
+| **Cancelled** | the job reported `cancelled`: the operator backed out of a question, or left it unanswered |
+| **Unknown**   | the job never reported, the socket went away, or it ran past 15 minutes                    |
+
+**Unknown is deliberate.** When the kiosk cannot learn the outcome it says so, rather than guess
+either way. And if the socket cannot be reached _before_ the start, the job is started anyway: the
+bar is the extra, never a condition.
+
+Like a banner or a confirmation, the card appears on every output, and a screen plugged in mid-job
+shows it at once. While a followed job runs, a second press of its button is ignored. With
+`await_completion` as well, the button stays busy past the job's last word until the job is over, or
+that can no longer be learned (the registry cannot be asked, or fifteen minutes pass): a job that
+ends with a dialog in its own VM is not over until that is dismissed.
+
+The job says it is over itself, by reporting its outcome as `-closed`, and the kiosk hears that in
+about a second. Only this run's counts: the previous run's `-closed` is still on the line when a
+start fails. The GIVC registry is only the fallback, for a job killed before it could say so:
+GIVC looks at a job every five seconds, which is too slow to wait on after the operator has pressed
+OK. In the registry, a job that exited non-zero stays listed, as `PoweredOff`; that status is read
+as ended.
+
+A failure is on show twice, on the card and on the error banner, for fifteen seconds. Once an
+awaited job says it is over both fold away, though never before the failure has been shown for five
+seconds: the operator has pressed OK on the job's own dialog, or it had none and five seconds is
+what they get to read it. A job that is not awaited keeps the fifteen.
+
+`progress` is honoured on a `givc-app` or `givc-service` job only. On a `single_instance` launcher,
+an `exec` or anything that runs nothing it is ignored with a warning, as is one with no host, no
+port, or a job name outside `[a-z0-9-]+`. With `progress`, `await_completion` no longer decides what
+is _said_ — the job's own last word does, and no "finished" banner follows. It only keeps the
+button busy until the job is gone. The one exception is a status socket that gives no usable answer
+before the start: the job then runs as it does without `progress`, and the card says its progress
+cannot be read.
 
 ## Menus
 
@@ -128,12 +203,15 @@ arc bounded by the left and bottom edges. Everything else stays in the grid.
 `checks.kiosk-buttons-name-real-apps` walks the button array flat; nesting would drop every member of
 a menu out of the one check that proves a GIVC button names something real.
 
+An open menu shows over whatever application is open, so every member can be reached. The trigger
+does not: it is part of the desktop, and an application over a corner hides that corner's menu.
+
 Members occupy the arc in array order, nearest the corner first. How large the fan is depends on the
 output and on how many members there are — a projector gets a smaller one, and a crowded arc grows
 past that rather than letting two icons overlap. The kiosk logs what it settled on:
 
 ```
-menu "settings": 4 member(s), radius 280 on a 1920x1080 output
+menu "settings": 5 member(s), radius 361 on a 1920x1080 output
 ```
 
 ### There is no exit button
@@ -308,12 +386,12 @@ which is the one button whose failure hides several others.
 
 One bad button never takes the kiosk down.
 
-| Condition                                             | Result                                                            |
-| ----------------------------------------------------- | ----------------------------------------------------------------- |
-| Unknown `kind`, or a missing field                    | Button renders **dimmed**; pressing it says why                   |
-| Command cannot be spawned                             | Red banner with the error; full argv at `error!` in the journal   |
-| Command still running after 20 s                      | Killed, and the banner says so                                    |
-| Malformed JSON, `version` too new, or `buttons` empty | **Fatal.** The kiosk exits non-zero and the desktop shows through |
+| Condition                                             | Result                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Unknown `kind`, or a missing field                    | Button renders **dimmed**; pressing it says why                                            |
+| Command cannot be spawned                             | Red banner with the error; full argv at `error!` in the journal                            |
+| Command exits non-zero                                | Red banner with the error, unless its `single_instance` window is already up. Never killed |
+| Malformed JSON, `version` too new, or `buttons` empty | **Fatal.** The kiosk exits non-zero and the desktop shows through                          |
 
 That last row is the deliberate exception: a kiosk that starts with no buttons hides the desktop and
 offers nothing, which is strictly worse than failing loudly into the journal.

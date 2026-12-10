@@ -19,7 +19,8 @@ use gtk::gio;
 use gtk::gio::prelude::CancellableExt;
 use gtk::glib;
 
-use crate::config::{Action, AwaitJob, SingleInstance};
+use crate::config::{Action, AwaitJob, ProgressSource, SingleInstance};
+use crate::jobstatus::{self, Update};
 use crate::toplevels::{self, Activation};
 
 /// How often to ask whether the job is still registered.
@@ -33,6 +34,12 @@ const POLL_GIVE_UP_SECONDS: u32 = 15 * 60;
 pub trait Reporter: 'static {
     fn info(&self, message: &str);
     fn error(&self, message: &str);
+    /// What the card of the button labelled `label` shows. Default: nowhere
+    /// to show it.
+    fn progress(&self, _label: &str, _update: &Update) {}
+    /// That button's job is over: any dialog of its own is dismissed, so a
+    /// failure still on show need not stay its full time.
+    fn job_closed(&self, _label: &str) {}
 }
 
 /// One button's "a run is already in flight" flag.
@@ -40,7 +47,7 @@ pub trait Reporter: 'static {
 /// Without it every press spawns another process, and for a button whose child
 /// IS a window that is one window per press -- three stacked cosmic-applet-power
 /// windows was the report that prompted this. Cleared when the child exits, or
-/// for an awaited GIVC action when the job leaves the registry, so a second
+/// for an awaited GIVC action when the job is over (`release_after`), so a second
 /// press cannot re-queue an install that is still running. For a
 /// `single_instance` button this is different again: normally both of its
 /// kinds clear on the same event, once the window it started actually appears
@@ -72,13 +79,23 @@ impl Busy {
     }
 }
 
-/// Spawn `argv`, reporting a spawn failure through `reporter` and returning
-/// `None`. Shared by every path that ends in actually starting something.
-fn spawn_or_report<R: Reporter>(
+/// The banner keeps the first of an error; the journal has the child's own output.
+const BANNER_ERROR_CAP: usize = 160;
+
+fn brief(e: &glib::Error) -> String {
+    e.to_string().chars().take(BANNER_ERROR_CAP).collect()
+}
+
+/// Announce and spawn `argv`, reporting a spawn failure through `reporter` and
+/// returning `None`. Shared by every path that ends in starting something.
+fn start_or_report<R: Reporter>(
     argv: &[String],
     label: &str,
     reporter: &R,
 ) -> Option<gio::Subprocess> {
+    log::info!("button {label:?}: exec {argv:?}");
+    reporter.info(&format!("Starting {label}…"));
+
     let refs: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
     // NONE: inherit stdout and stderr, so the child's own diagnostics go to
     // the journal rather than into a buffer only we can see.
@@ -97,6 +114,7 @@ fn spawn_or_report<R: Reporter>(
 /// Spawn `argv` and track it through to completion: clears `busy` when the
 /// child exits (after `await_job` finishes watching, if there is one), and on
 /// spawn failure too, so a failed launch never leaves a button wedged.
+/// Returns whether it started.
 ///
 /// Shared by the plain launch path and by a `single_instance` button once its
 /// compositor check has concluded there is nothing to raise.
@@ -106,13 +124,10 @@ fn spawn_and_track<R: Reporter + Clone>(
     reporter: R,
     busy: Busy,
     await_job: Option<AwaitJob>,
-) {
-    log::info!("button {label:?}: exec {argv:?}");
-    reporter.info(&format!("Starting {label}…"));
-
-    let Some(proc) = spawn_or_report(&argv, &label, &reporter) else {
+) -> bool {
+    let Some(proc) = start_or_report(&argv, &label, &reporter) else {
         busy.set(false);
-        return;
+        return false;
     };
     busy.set(true);
 
@@ -132,18 +147,97 @@ fn spawn_and_track<R: Reporter + Clone>(
         }
         Err(e) => {
             log::error!("button {label:?}: {e}");
-            // Keep the banner readable; the journal has the child's own output.
-            let msg = e.to_string();
-            let brief: String = msg.chars().take(160).collect();
-            reporter.error(&format!("{label} failed: {brief}"));
+            reporter.error(&format!("{label} failed: {}", brief(&e)));
             // A failed run must not leave the button wedged.
             busy.set(false);
         }
     });
+    true
 }
 
-/// Run `action`, reporting progress and outcome through `reporter`.
-pub fn dispatch<R: Reporter + Clone>(action: &Action, label: &str, reporter: &R, busy: &Busy) {
+/// Start a job that reports its own progress and follow it to its last word.
+/// `busy` clears on every ending; an awaited job holds it until the job is
+/// over -- see `release_after`.
+fn spawn_and_follow<R: Reporter + Clone>(
+    argv: Vec<String>,
+    label: String,
+    reporter: R,
+    busy: Busy,
+    source: ProgressSource,
+    await_job: Option<AwaitJob>,
+) {
+    busy.set(true);
+    reporter.progress(&label, &Update::starting());
+
+    // Asked BEFORE starting: the run current now is the previous one, and
+    // knowing it is what keeps its "done" from being taken for this run's.
+    let asked = source.clone();
+    jobstatus::ask(&asked, move |before| {
+        let previous_run = match before {
+            Ok(reply) => reply.previous_run().map(str::to_owned),
+            Err(e) => {
+                // The bar is the extra; the job must run without it.
+                log::warn!("button {label:?}: no progress will be shown: {e}");
+                let started = spawn_and_track(
+                    argv,
+                    label.clone(),
+                    reporter.clone(),
+                    busy.clone(),
+                    await_job,
+                );
+                let outcome = if started {
+                    Update::Unknown {
+                        detail: "Started, but its progress cannot be read".to_owned(),
+                    }
+                } else {
+                    Update::could_not_start()
+                };
+                reporter.progress(&label, &outcome);
+                return;
+            }
+        };
+
+        let Some(proc) = start_or_report(&argv, &label, &reporter) else {
+            reporter.progress(&label, &Update::could_not_start());
+            busy.set(false);
+            return;
+        };
+
+        let follow = jobstatus::follow(
+            source.clone(),
+            previous_run.clone(),
+            label.clone(),
+            reporter.clone(),
+            {
+                let (label, reporter) = (label.clone(), reporter.clone());
+                move || match await_job {
+                    Some(job) => release_after(job, source, previous_run, label, reporter, busy),
+                    None => busy.set(false),
+                }
+            },
+        );
+
+        // The ending is `follow`'s either way: a clean exit only means
+        // queued, and after a failed one the job may still have said why.
+        proc.wait_check_async(gio::Cancellable::NONE, move |result| match result {
+            Ok(()) => log::info!("button {label:?}: child exited cleanly"),
+            Err(e) => {
+                log::error!("button {label:?}: {e}");
+                follow.starter_failed(brief(&e));
+            }
+        });
+    });
+}
+
+/// Run `action`, reporting progress and outcome through `reporter`. With
+/// `progress`, the job's own reports drive a progress bar as well.
+pub fn dispatch<R: Reporter + Clone>(
+    action: &Action,
+    label: &str,
+    reporter: &R,
+    busy: &Busy,
+    progress: Option<&ProgressSource>,
+) {
     let mut await_job: Option<AwaitJob> = None;
     let (argv, single_instance): (Vec<String>, Option<SingleInstance>) = match action {
         Action::Exec {
@@ -194,6 +288,9 @@ pub fn dispatch<R: Reporter + Clone>(action: &Action, label: &str, reporter: &R,
         // compositor check or the launch itself, still in flight.
         let message = if single_instance.is_some() {
             format!("{label} is still starting…")
+        } else if progress.is_some() || await_job.is_some() {
+            // A job, not a window: nothing is "open".
+            format!("{label} is still running…")
         } else {
             format!("{label} is already open")
         };
@@ -203,6 +300,20 @@ pub fn dispatch<R: Reporter + Clone>(action: &Action, label: &str, reporter: &R,
 
     if let Some(si) = single_instance {
         bring_to_front_or_launch(si, argv, label.to_owned(), reporter.clone(), busy.clone());
+        return;
+    }
+
+    // config.rs only leaves a source on a GIVC job, so this cannot be reached
+    // for a window or for something that runs nothing.
+    if let Some(source) = progress {
+        spawn_and_follow(
+            argv,
+            label.to_owned(),
+            reporter.clone(),
+            busy.clone(),
+            source.clone(),
+            await_job,
+        );
         return;
     }
 
@@ -298,10 +409,7 @@ fn launch_singleton<R: Reporter + Clone>(
     app_id: String,
     argv_exits_quickly: bool,
 ) {
-    log::info!("button {label:?}: exec {argv:?}");
-    reporter.info(&format!("Starting {label}…"));
-
-    let Some(proc) = spawn_or_report(&argv, &label, &reporter) else {
+    let Some(proc) = start_or_report(&argv, &label, &reporter) else {
         busy.set(false);
         return;
     };
@@ -384,9 +492,7 @@ fn launch_singleton<R: Reporter + Clone>(
             Ok(()) => watch_window(),
             Err(e) => {
                 log::error!("button {label:?}: {e}");
-                let msg = e.to_string();
-                let brief: String = msg.chars().take(160).collect();
-                reporter.error(&format!("{label} failed: {brief}"));
+                reporter.error(&format!("{label} failed: {}", brief(&e)));
                 busy.set(false);
             }
         });
@@ -413,9 +519,7 @@ fn launch_singleton<R: Reporter + Clone>(
                 if window_appeared.get() {
                     return;
                 }
-                let msg = e.to_string();
-                let brief: String = msg.chars().take(160).collect();
-                reporter.error(&format!("{label} failed to start: {brief}"));
+                reporter.error(&format!("{label} failed to start: {}", brief(&e)));
                 // The true outcome is already known -- cancel the
                 // still-running poll rather than leaving it to hammer the
                 // compositor for the rest of LAUNCH_GRACE only to arrive at
@@ -435,7 +539,95 @@ fn launch_singleton<R: Reporter + Clone>(
     }
 }
 
-/// Poll the GIVC registry until `job.app` is no longer listed, then say so.
+/// How watching a GIVC job ended.
+enum JobEnd {
+    /// It left the registry, or is listed there as ended.
+    Gone,
+    /// Still registered after `POLL_GIVE_UP_SECONDS`.
+    StillRunning,
+    /// The registry could not be asked.
+    LostTrack,
+}
+
+/// Poll the GIVC registry until `job.app` is no longer running, or until that
+/// can no longer be learned. `done` runs once, with how it ended and the
+/// seconds waited. Once `wanted` is false the polling stops and `done` never
+/// runs.
+fn after_job_ends<W, F>(job: AwaitJob, wanted: W, done: F)
+where
+    W: Fn() -> bool + 'static,
+    F: FnOnce(JobEnd, u32) + 'static,
+{
+    let mut waited = 0u32;
+    let mut done = Some(done);
+    glib::timeout_add_seconds_local(POLL_SECONDS, move || {
+        if !wanted() {
+            return glib::ControlFlow::Break;
+        }
+        waited += POLL_SECONDS;
+        let end = match still_running(&job) {
+            Some(true) if waited < POLL_GIVE_UP_SECONDS => return glib::ControlFlow::Continue,
+            Some(true) => JobEnd::StillRunning,
+            Some(false) => JobEnd::Gone,
+            None => JobEnd::LostTrack,
+        };
+        if let Some(done) = done.take() {
+            done(end, waited);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// Hold `busy` until a job whose bar has already spoken is over, then let its
+/// failure fold. The job's own "closed" (`jobstatus::when_closed`) or the GIVC
+/// registry, whichever notices first; see docs/config.md.
+fn release_after<R: Reporter>(
+    job: AwaitJob,
+    source: ProgressSource,
+    previous_run: Option<String>,
+    label: String,
+    reporter: R,
+    busy: Busy,
+) {
+    let held = std::rc::Rc::new(std::cell::Cell::new(true));
+    let since = std::time::Instant::now();
+    let release = std::rc::Rc::new({
+        let held = held.clone();
+        move |level: log::Level, how: &str, job_closed: bool| {
+            if !held.replace(false) {
+                return;
+            }
+            let waited = since.elapsed().as_secs_f32();
+            log::log!(
+                level,
+                "button {label:?}: {how} ({waited:.1}s after its last word)"
+            );
+            if job_closed {
+                reporter.job_closed(&label);
+            }
+            busy.set(false);
+        }
+    });
+
+    let still_held = move || held.get();
+    jobstatus::when_closed(source, previous_run, still_held.clone(), {
+        let release = release.clone();
+        move || release(log::Level::Info, "closed", true)
+    });
+    after_job_ends(job, still_held, move |end, _| match end {
+        // No job_closed: it left without saying "closed", so it was killed or
+        // never ran, and its card may be the only word there is.
+        JobEnd::Gone => release(log::Level::Info, "gone from the registry", false),
+        JobEnd::StillRunning => release(log::Level::Warn, "still registered; unlocking", false),
+        JobEnd::LostTrack => release(
+            log::Level::Warn,
+            "cannot query the GIVC registry; unlocking",
+            false,
+        ),
+    });
+}
+
+/// Watch an awaited job to its end and say on the banner how it ended.
 ///
 /// Completion only, deliberately. givc's JSON reply carries `VMStatus`, whose
 /// entire vocabulary is Running / PoweredOff / Paused -- there is no failure
@@ -444,40 +636,39 @@ fn launch_singleton<R: Reporter + Clone>(
 /// `--as-json`; scraping that would give a banner that lies the day upstream
 /// reformats it. Better to report honestly what we can observe and leave the
 /// detail to the journal.
-/// `busy` is cleared on EVERY terminal branch, including the ones where we give
-/// up. A button left busy is a button that never works again.
-fn watch_job<R: Reporter + Clone>(job: AwaitJob, label: String, reporter: R, busy: Busy) {
-    let mut waited = 0u32;
-    glib::timeout_add_seconds_local(POLL_SECONDS, move || {
-        waited += POLL_SECONDS;
-
-        match still_running(&job) {
-            Some(true) if waited < POLL_GIVE_UP_SECONDS => glib::ControlFlow::Continue,
-            Some(true) => {
-                log::warn!("button {label:?}: still running after {waited}s; no longer watching");
-                reporter.info(&format!("{label} is still running — check the logs"));
-                busy.set(false);
-                glib::ControlFlow::Break
+/// `busy` is cleared on EVERY ending, including the ones where we give up. A
+/// button left busy is a button that never works again.
+fn watch_job<R: Reporter>(job: AwaitJob, label: String, reporter: R, busy: Busy) {
+    after_job_ends(
+        job,
+        || true,
+        move |end, waited| {
+            match end {
+                JobEnd::Gone => {
+                    log::info!("button {label:?}: job finished after {waited}s");
+                    reporter.info(&format!("{label} finished"));
+                }
+                JobEnd::StillRunning => {
+                    log::warn!(
+                        "button {label:?}: still running after {waited}s; no longer watching"
+                    );
+                    reporter.info(&format!("{label} is still running — check the logs"));
+                }
+                // Could not ask. Here the banner is the only word, and saying
+                // nothing would leave the operator watching one that never resolves.
+                JobEnd::LostTrack => {
+                    log::error!(
+                        "button {label:?}: cannot query the GIVC registry; stopped watching"
+                    );
+                    reporter.error(&format!("{label}: lost track of the job — check the logs"));
+                }
             }
-            Some(false) => {
-                log::info!("button {label:?}: job finished after {waited}s");
-                reporter.info(&format!("{label} finished"));
-                busy.set(false);
-                glib::ControlFlow::Break
-            }
-            // Could not ask. Saying nothing is worse than saying we lost track:
-            // the operator is left watching a banner that never resolves.
-            None => {
-                log::error!("button {label:?}: cannot query the GIVC registry; stopped watching");
-                reporter.error(&format!("{label}: lost track of the job — check the logs"));
-                busy.set(false);
-                glib::ControlFlow::Break
-            }
-        }
-    });
+            busy.set(false);
+        },
+    );
 }
 
-/// `Some(true)` still registered, `Some(false)` gone, `None` could not tell.
+/// `Some(true)` still running, `Some(false)` ended, `None` could not tell.
 fn still_running(job: &AwaitJob) -> Option<bool> {
     let out = std::process::Command::new(job.query_argv.first()?)
         .args(&job.query_argv[1..])
@@ -486,23 +677,35 @@ fn still_running(job: &AwaitJob) -> Option<bool> {
     if !out.status.success() {
         return None;
     }
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    listed_as_running(&out.stdout, &job.app)
+}
+
+/// Whether the registry's JSON lists `app` as not yet ended.
+///
+/// A job that exits non-zero is NOT dropped from the registry: its failed
+/// unit stays listed as `PoweredOff` until it is next started. Only that
+/// status is read as ended, so an entry with a status this does not know
+/// still counts as running.
+fn listed_as_running(registry: &[u8], app: &str) -> Option<bool> {
+    let parsed: serde_json::Value = serde_json::from_slice(registry).ok()?;
     // Match on either field: `name` and `description` are documented upstream as
     // "VM name" and "App name, some details", and which one carries a GIVC
     // application's unit name is not something to guess at.
-    let listed = parsed.as_array()?.iter().any(|e| {
-        ["name", "description"]
+    let running = parsed.as_array()?.iter().any(|e| {
+        let names_it = ["name", "description"]
             .iter()
             .filter_map(|k| e.get(*k)?.as_str())
-            .any(|v| v.contains(&job.app))
+            .any(|v| v.contains(app));
+        names_it && e.get("status").and_then(|s| s.as_str()) != Some("PoweredOff")
     });
-    Some(listed)
+    Some(running)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{dispatch, should_launch, Activation, Busy, Reporter};
-    use crate::config::{Action, SingleInstance};
+    use crate::config::{Action, AwaitJob, ProgressSource, SingleInstance};
+    use crate::jobstatus::Update;
     use gtk::glib;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -514,6 +717,10 @@ mod tests {
         fn messages(&self) -> Vec<String> {
             self.0.borrow().clone()
         }
+        fn progress_shown(&self) -> Vec<String> {
+            let shown = self.messages().into_iter();
+            shown.filter(|m| m.starts_with("progress: ")).collect()
+        }
     }
 
     impl Reporter for FakeReporter {
@@ -523,6 +730,400 @@ mod tests {
         fn error(&self, message: &str) {
             self.0.borrow_mut().push(format!("error: {message}"));
         }
+        fn progress(&self, _label: &str, update: &Update) {
+            self.0.borrow_mut().push(format!("progress: {update:?}"));
+        }
+        fn job_closed(&self, label: &str) {
+            self.0.borrow_mut().push(format!("closed: {label}"));
+        }
+    }
+
+    /// A status socket that answers its Nth question with `replies[N]`, and
+    /// the last one from then on. Returns the source to ask it through.
+    fn status_service(replies: &'static [&'static str]) -> ProgressSource {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            for (asked, conn) in listener.incoming().enumerate() {
+                let Ok(mut conn) = conn else { return };
+                let mut job = String::new();
+                let _ = std::io::BufReader::new(&conn).read_line(&mut job);
+                let reply = replies[asked.min(replies.len() - 1)];
+                let _ = writeln!(conn, "{reply}");
+            }
+        });
+        ProgressSource {
+            host: "127.0.0.1".to_owned(),
+            port,
+            job: "clear".to_owned(),
+        }
+    }
+
+    fn job(argv: &[&str]) -> Action {
+        Action::Givc {
+            argv: argv.iter().map(|a| (*a).to_owned()).collect(),
+            target: "test-vm".to_owned(),
+            await_job: None,
+            single_instance: None,
+        }
+    }
+
+    /// Pump the loop until `ready`, for at most `seconds`. Says whether it was.
+    fn pump_until(seconds: u64, ready: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        while !ready() && std::time::Instant::now() < deadline {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        ready()
+    }
+
+    /// Pump the loop until the button unlocks, which every ending must do.
+    fn run_until_idle(busy: &Busy, seconds: u64) {
+        assert!(
+            pump_until(seconds, || !busy.get()),
+            "the button must unlock when the job ends"
+        );
+    }
+
+    /// After an awaited job is released, whichever of its two watches did not
+    /// release it stops at its next look. Pumped out here: left armed, it
+    /// would fire on the next test's thread.
+    fn let_the_other_watch_stop(busy: &Busy) {
+        assert!(
+            pump_until(10, || Rc::strong_count(&busy.0) == 1),
+            "a watch is still armed"
+        );
+    }
+
+    /// A start that failed says nothing of its own, so the line is still the
+    /// previous run's, "closed" and all. That must not release this one.
+    #[test]
+    fn the_previous_runs_closed_does_not_release_this_run() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let gone = std::env::temp_dir().join(format!("kiosk-stale-{}", std::process::id()));
+        let _ = std::fs::remove_file(&gone);
+        let registry = format!(
+            r#"if [ -e '{}' ]; then echo '[]'; else echo '[{{"name":"sfo-import"}}]'; fi"#,
+            gone.display()
+        );
+        let action = Action::Givc {
+            argv: vec!["false".to_owned()],
+            target: "test-vm".to_owned(),
+            await_job: Some(AwaitJob {
+                query_argv: vec!["sh".to_owned(), "-c".to_owned(), registry],
+                app: "sfo-import".to_owned(),
+            }),
+            single_instance: None,
+        };
+        let source = status_service(&["old done-closed 100 Copied 3 mission plans"]);
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        dispatch(&action, "Import Plans", &reporter, &busy, Some(&source));
+
+        // Past STARTER_GRACE, then a few seconds of when_closed reading the
+        // stale line.
+        pump_until(6, || false);
+        let held = busy.get();
+        let said_while_held = reporter.messages();
+        std::fs::write(&gone, "").unwrap();
+        run_until_idle(&busy, 10);
+        let_the_other_watch_stop(&busy);
+        let _ = std::fs::remove_file(&gone);
+
+        assert!(held, "still registered: got {said_while_held:?}");
+        assert!(
+            !said_while_held.iter().any(|m| m.starts_with("closed: ")),
+            "got {said_while_held:?}"
+        );
+    }
+
+    #[test]
+    fn a_followed_job_shows_what_the_job_itself_reports() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // The first answer is read before the start, so it is the PREVIOUS
+        // run; its "done" must not end this one.
+        let source = status_service(&[
+            "old done 100 Removed 3 items",
+            "old done 100 Removed 3 items",
+            "new running - Checking mission files…",
+            "new running 50 Removing mission files (5 of 10)",
+            "new done 100 Removed 10 items",
+        ]);
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        dispatch(&job(&["true"]), "Clear", &reporter, &busy, Some(&source));
+        assert!(busy.get(), "a followed job is busy from the press");
+        run_until_idle(&busy, 10);
+
+        assert_eq!(
+            reporter.progress_shown(),
+            [
+                r#"progress: Running { fraction: None, detail: "Starting…" }"#,
+                r#"progress: Running { fraction: None, detail: "Checking mission files…" }"#,
+                r#"progress: Running { fraction: Some(0.5), detail: "Removing mission files (5 of 10)" }"#,
+                r#"progress: Done { detail: "Removed 10 items" }"#,
+            ]
+        );
+    }
+
+    /// As GIVC prints them on the device: a job that exited non-zero stays
+    /// listed, as PoweredOff.
+    #[test]
+    fn a_job_listed_as_powered_off_has_ended() {
+        let entry = |status: &str| {
+            format!(
+                r#"[{{"name":"sfo-update-apps@0.service","description":"Application service for sfo-update-apps","status":"{status}","vm_name":"flatpak-vm"}}]"#
+            )
+        };
+        let running = |json: &str| super::listed_as_running(json.as_bytes(), "sfo-update-apps");
+        assert_eq!(running(&entry("Running")), Some(true));
+        assert_eq!(running(&entry("PoweredOff")), Some(false));
+        assert_eq!(
+            running(&entry("Paused")),
+            Some(true),
+            "not ended, so not released"
+        );
+        assert_eq!(
+            running(r#"[{"name":"sfo-update-apps@0.service"}]"#),
+            Some(true)
+        );
+        assert_eq!(running("[]"), Some(false));
+        assert_eq!(
+            running(r#"[{"name":"other@0.service","status":"Running"}]"#),
+            Some(false)
+        );
+        assert_eq!(running("not json"), None);
+    }
+
+    /// The job's last word settles the bar, but an awaited job may still be
+    /// showing a dialog in its VM: a second press then must not start another.
+    #[test]
+    fn an_awaited_job_stays_busy_until_it_leaves_the_registry() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let dir = std::env::temp_dir().join(format!("kiosk-await-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (asked, gone, started) = (dir.join("asked"), dir.join("gone"), dir.join("started"));
+        // A registry that records being asked, and lists the job until told not to.
+        let registry = format!(
+            r#": >> '{}'; if [ -e '{}' ]; then echo '[]'; else echo '[{{"name":"sfo-export"}}]'; fi"#,
+            asked.display(),
+            gone.display()
+        );
+        // One line per start, so a second run would show.
+        let start = format!("echo started >> '{}'", started.display());
+        let action = Action::Givc {
+            argv: vec!["sh".to_owned(), "-c".to_owned(), start],
+            target: "test-vm".to_owned(),
+            await_job: Some(AwaitJob {
+                query_argv: vec!["sh".to_owned(), "-c".to_owned(), registry],
+                app: "sfo-export".to_owned(),
+            }),
+            single_instance: None,
+        };
+        let source = status_service(&["none", "new done 100 Copied 3 mission plans"]);
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        dispatch(&action, "Export Plans", &reporter, &busy, Some(&source));
+
+        let settled = || reporter.progress_shown().iter().any(|m| m.contains("Done"));
+        // Until the bar has its last word AND the registry has been asked since.
+        let held = pump_until(15, || settled() && asked.exists()) && busy.get();
+
+        dispatch(&action, "Export Plans", &reporter, &busy, Some(&source));
+        std::fs::write(&gone, "").unwrap();
+        let released = pump_until(15, || !busy.get());
+        let_the_other_watch_stop(&busy);
+        let starts = std::fs::read_to_string(&started).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(held, "still registered after its last word, so still busy");
+        assert!(released, "gone from the registry, so the button unlocks");
+        assert_eq!(
+            starts.lines().count(),
+            1,
+            "the second press must not start a run"
+        );
+        let said = reporter.messages();
+        let banners: Vec<&String> = said
+            .iter()
+            .filter(|m| !m.starts_with("progress: "))
+            .collect();
+        assert_eq!(
+            banners,
+            [
+                "info: Starting Export Plans…",
+                "info: Export Plans is still running…"
+            ],
+            "the bar said how it ended, so the banner adds nothing"
+        );
+    }
+
+    /// GIVC notices a job has ended seconds late. The job's own "closed" must
+    /// be enough: here the registry never stops listing it.
+    #[test]
+    fn an_awaited_job_is_released_as_soon_as_it_says_it_is_closed() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let action = Action::Givc {
+            argv: vec!["true".to_owned()],
+            target: "test-vm".to_owned(),
+            await_job: Some(AwaitJob {
+                query_argv: vec![
+                    "echo".to_owned(),
+                    r#"[{"name":"sfo-import","status":"Running"}]"#.to_owned(),
+                ],
+                app: "sfo-import".to_owned(),
+            }),
+            single_instance: None,
+        };
+        let source = status_service(&[
+            "none",
+            "new failed - No mission medium found",
+            "new failed-closed - No mission medium found",
+        ]);
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        dispatch(&action, "Import Plans", &reporter, &busy, Some(&source));
+        run_until_idle(&busy, 10);
+        let_the_other_watch_stop(&busy);
+
+        let said = reporter.messages();
+        assert_eq!(
+            said.last().map(String::as_str),
+            Some("closed: Import Plans"),
+            "its failure may fold: the job said it is over; got: {said:?}"
+        );
+    }
+
+    #[test]
+    fn a_job_that_reports_failure_says_why_on_the_bar_and_the_banner() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let source = status_service(&["none", "a failed 40 Some files could not be removed"]);
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        dispatch(&job(&["true"]), "Clear", &reporter, &busy, Some(&source));
+        run_until_idle(&busy, 10);
+
+        let said = reporter.messages();
+        assert!(
+            said.contains(&"error: Clear failed: Some files could not be removed".to_owned())
+                && said.contains(
+                    &r#"progress: Failed { detail: "Some files could not be removed" }"#.to_owned()
+                ),
+            "got: {said:?}"
+        );
+    }
+
+    /// The bar is the extra: with no status service the job must still run.
+    #[test]
+    fn a_job_still_runs_when_its_progress_cannot_be_read() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // A port nothing listens on: bound, read, and released.
+        let port = {
+            let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            unused.local_addr().unwrap().port()
+        };
+        let source = ProgressSource {
+            host: "127.0.0.1".to_owned(),
+            port,
+            job: "clear".to_owned(),
+        };
+        let marker = std::env::temp_dir().join(format!("kiosk-ran-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        let touch = ["touch", marker.to_str().unwrap()];
+        dispatch(&job(&touch), "Clear", &reporter, &busy, Some(&source));
+        run_until_idle(&busy, 10);
+
+        assert!(marker.exists(), "the job must have been started");
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            reporter
+                .progress_shown()
+                .iter()
+                .any(|m| m.starts_with("progress: Unknown")),
+            "got: {:?}",
+            reporter.messages()
+        );
+    }
+
+    #[test]
+    fn a_job_that_cannot_be_spawned_ends_failed_at_once() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let source = status_service(&["none"]);
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        let missing = job(&["/nonexistent/givc-cli"]);
+        dispatch(&missing, "Clear", &reporter, &busy, Some(&source));
+        run_until_idle(&busy, 10);
+
+        assert_eq!(
+            reporter.progress_shown().pop().as_deref(),
+            Some(r#"progress: Failed { detail: "Could not start" }"#)
+        );
+    }
+
+    #[test]
+    fn a_second_press_of_a_running_job_says_running_not_open() {
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        busy.set(true);
+        let source = ProgressSource {
+            host: "127.0.0.1".to_owned(),
+            port: 1,
+            job: "clear".to_owned(),
+        };
+        dispatch(&job(&["true"]), "Clear", &reporter, &busy, Some(&source));
+        assert_eq!(reporter.messages(), ["info: Clear is still running…"]);
+    }
+
+    #[test]
+    fn a_starter_that_fails_with_no_report_ends_failed() {
+        let _guard = crate::GLOBAL_MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let source = status_service(&["none"]);
+        let reporter = FakeReporter::default();
+        let busy = Busy::new();
+        dispatch(&job(&["false"]), "Clear", &reporter, &busy, Some(&source));
+        run_until_idle(&busy, 10);
+
+        let last = reporter.progress_shown().pop().unwrap_or_default();
+        assert!(last.starts_with("progress: Failed"), "got: {last}");
+        assert!(
+            reporter
+                .messages()
+                .iter()
+                .any(|m| m.starts_with("error: Clear failed")),
+            "the banner must say so too; got: {:?}",
+            reporter.messages()
+        );
     }
 
     #[test]
@@ -551,7 +1152,7 @@ mod tests {
             argv: vec!["true".to_owned()],
             single_instance: None,
         };
-        dispatch(&action, "Test", &reporter, &busy);
+        dispatch(&action, "Test", &reporter, &busy, None);
         assert_eq!(
             reporter.messages(),
             vec!["info: Test is already open".to_owned()],
@@ -579,7 +1180,7 @@ mod tests {
                 argv_exits_quickly: true,
             }),
         };
-        dispatch(&action, "Test", &reporter, &busy);
+        dispatch(&action, "Test", &reporter, &busy, None);
         assert!(busy.get());
         assert!(
             reporter.messages().is_empty(),
@@ -621,7 +1222,7 @@ mod tests {
             argv: vec!["/definitely/does/not/exist/xyz123".to_owned()],
             single_instance: None,
         };
-        dispatch(&action, "Test", &reporter, &busy);
+        dispatch(&action, "Test", &reporter, &busy, None);
         assert!(!busy.get());
         assert!(reporter.messages().iter().any(|m| m.starts_with("error:")));
     }
@@ -640,7 +1241,7 @@ mod tests {
                 argv_exits_quickly: true,
             }),
         };
-        dispatch(&action, "Test", &reporter, &busy);
+        dispatch(&action, "Test", &reporter, &busy, None);
         assert_eq!(
             reporter.messages(),
             vec!["info: Test is still starting…".to_owned()],
@@ -664,7 +1265,7 @@ mod tests {
                 argv_exits_quickly: false,
             }),
         };
-        dispatch(&action, "Test", &reporter, &busy);
+        dispatch(&action, "Test", &reporter, &busy, None);
 
         // Bounded by wall clock, not by the abandoned wait_for_window_async
         // poll's own eventual result -- 5s is generous headroom over the

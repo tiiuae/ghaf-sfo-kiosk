@@ -1,22 +1,58 @@
 // SPDX-FileCopyrightText: 2026 TII (SSRC) and the Ghaf contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The one place the kiosk talks back to the operator.
+// The kiosk's one-line word to the operator. Progress cards: progress.rs.
 //
-// An in-window revealer, not a dialog: NEVER call .present() on anything but the
-// layer-shell window, or it becomes an xdg_toplevel floating above the kiosk and
-// listed in alt-tab. Same reason there is no libadwaita.
+// A revealer of our own, not a dialog: NEVER call .present() on anything but
+// the layer-shell windows of surface.rs, or it becomes an xdg_toplevel listed
+// in alt-tab. Same reason there is no libadwaita. It lives on the floating
+// surface, so it shows over whatever application is open.
 //
 // Its own module so the grid and the radial menu can both report through it.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::glib;
 use gtk::prelude::*;
 
 use crate::actions::Reporter;
+
+/// How long an information banner stays.
+const INFO_TIME: Duration = Duration::from_secs(4);
+/// Longer, because the operator may need to read it twice and there may be
+/// nowhere else for them to look.
+const ERROR_TIME: Duration = Duration::from_secs(15);
+/// The least a failure is shown, however soon the operator acknowledges it
+/// elsewhere. The progress card keeps the same time.
+const FAILURE_MIN: Duration = Duration::from_secs(5);
+
+/// What the banner says when a job reports that it failed.
+pub fn failure_message(job: &str, detail: &str) -> String {
+    format!("{job} failed: {detail}")
+}
+
+/// Whether `text` is `failure_message` for `job`.
+fn is_failure_of(text: &str, job: &str) -> bool {
+    text.strip_prefix(job)
+        .is_some_and(|rest| rest.starts_with(" failed: "))
+}
+
+/// How much longer a failure shown `shown_for` ago must stay once its job is
+/// over.
+pub fn failure_time_left(shown_for: Duration) -> Duration {
+    FAILURE_MIN.saturating_sub(shown_for)
+}
 
 #[derive(Clone)]
 pub struct Banner {
     pub revealer: gtk::Revealer,
     label: gtk::Label,
+    /// Bumped per message, so an older message's timer never hides a newer one.
+    generation: Rc<Cell<u64>>,
+    /// When the message now in the label was shown.
+    shown_at: Rc<Cell<Instant>>,
 }
 
 impl Banner {
@@ -31,23 +67,32 @@ impl Banner {
         revealer.set_reveal_child(false);
         revealer.add_css_class("kiosk-banner");
 
-        Self { revealer, label }
+        Self {
+            revealer,
+            label,
+            generation: Rc::default(),
+            shown_at: Rc::new(Cell::new(Instant::now())),
+        }
     }
 
-    fn show(&self, text: &str, css: &str, seconds: u32) {
+    fn show(&self, text: &str, css: &str, time: Duration) {
         self.revealer.remove_css_class("kiosk-banner-error");
         self.revealer.remove_css_class("kiosk-banner-info");
         self.revealer.add_css_class(css);
         self.label.set_text(text);
         self.revealer.set_reveal_child(true);
 
-        let revealer = self.revealer.clone();
-        let expected = text.to_owned();
-        let label = self.label.clone();
-        gtk::glib::timeout_add_seconds_local_once(seconds, move || {
-            // Only hide if we are still showing the same message, so a newer
-            // message is not cut short by an older message's timer.
-            if label.text() == expected {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.shown_at.set(Instant::now());
+        self.hide_after(time);
+    }
+
+    /// Fold the message now showing after `time`, unless another replaces it.
+    fn hide_after(&self, time: Duration) {
+        let (revealer, generation) = (self.revealer.clone(), self.generation.clone());
+        let mine = generation.get();
+        glib::timeout_add_local_once(time, move || {
+            if generation.get() == mine {
                 revealer.set_reveal_child(false);
             }
         });
@@ -56,11 +101,45 @@ impl Banner {
 
 impl Reporter for Banner {
     fn info(&self, message: &str) {
-        self.show(message, "kiosk-banner-info", 4);
+        self.show(message, "kiosk-banner-info", INFO_TIME);
     }
     fn error(&self, message: &str) {
-        // Longer, because the operator may need to read it twice and there is
-        // nowhere else for them to look.
-        self.show(message, "kiosk-banner-error", 15);
+        self.show(message, "kiosk-banner-error", ERROR_TIME);
+    }
+    /// The job is over, so its failure need not sit out `ERROR_TIME`: the
+    /// operator has dismissed its dialog, or it had none and `FAILURE_MIN` is
+    /// what they get to read it.
+    fn job_closed(&self, job: &str) {
+        if is_failure_of(&self.label.text(), job) {
+            self.hide_after(failure_time_left(self.shown_at.get().elapsed()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_message_is_recognised_as_its_jobs_own() {
+        let text = failure_message("Import Plans", "No mission medium found");
+        assert!(is_failure_of(&text, "Import Plans"));
+        assert!(
+            !is_failure_of(&text, "Import"),
+            "another job's name is a prefix"
+        );
+        assert!(!is_failure_of("Import Plans finished", "Import Plans"));
+        assert!(!is_failure_of("", "Import Plans"));
+    }
+
+    #[test]
+    fn a_failure_stays_its_minimum_and_no_longer() {
+        assert_eq!(failure_time_left(Duration::ZERO), FAILURE_MIN);
+        assert_eq!(
+            failure_time_left(Duration::from_secs(2)),
+            FAILURE_MIN - Duration::from_secs(2)
+        );
+        assert_eq!(failure_time_left(FAILURE_MIN), Duration::ZERO);
+        assert_eq!(failure_time_left(Duration::from_secs(60)), Duration::ZERO);
     }
 }
