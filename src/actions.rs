@@ -34,11 +34,12 @@ const POLL_GIVE_UP_SECONDS: u32 = 15 * 60;
 pub trait Reporter: 'static {
     fn info(&self, message: &str);
     fn error(&self, message: &str);
-    /// How far a running job is. Default: nowhere to show it.
-    fn progress(&self, _job: &str, _update: &Update) {}
-    /// The job is over: any dialog of its own is dismissed, so a failure
-    /// still on show need not stay its full time.
-    fn job_closed(&self, _job: &str) {}
+    /// What the card of the button labelled `label` shows. Default: nowhere
+    /// to show it.
+    fn progress(&self, _label: &str, _update: &Update) {}
+    /// That button's job is over: any dialog of its own is dismissed, so a
+    /// failure still on show need not stay its full time.
+    fn job_closed(&self, _label: &str) {}
 }
 
 /// One button's "a run is already in flight" flag.
@@ -78,13 +79,23 @@ impl Busy {
     }
 }
 
-/// Spawn `argv`, reporting a spawn failure through `reporter` and returning
-/// `None`. Shared by every path that ends in actually starting something.
-fn spawn_or_report<R: Reporter>(
+/// The banner keeps the first of an error; the journal has the child's own output.
+const BANNER_ERROR_CAP: usize = 160;
+
+fn brief(e: &glib::Error) -> String {
+    e.to_string().chars().take(BANNER_ERROR_CAP).collect()
+}
+
+/// Announce and spawn `argv`, reporting a spawn failure through `reporter` and
+/// returning `None`. Shared by every path that ends in starting something.
+fn start_or_report<R: Reporter>(
     argv: &[String],
     label: &str,
     reporter: &R,
 ) -> Option<gio::Subprocess> {
+    log::info!("button {label:?}: exec {argv:?}");
+    reporter.info(&format!("Starting {label}…"));
+
     let refs: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
     // NONE: inherit stdout and stderr, so the child's own diagnostics go to
     // the journal rather than into a buffer only we can see.
@@ -103,6 +114,7 @@ fn spawn_or_report<R: Reporter>(
 /// Spawn `argv` and track it through to completion: clears `busy` when the
 /// child exits (after `await_job` finishes watching, if there is one), and on
 /// spawn failure too, so a failed launch never leaves a button wedged.
+/// Returns whether it started.
 ///
 /// Shared by the plain launch path and by a `single_instance` button once its
 /// compositor check has concluded there is nothing to raise.
@@ -112,13 +124,10 @@ fn spawn_and_track<R: Reporter + Clone>(
     reporter: R,
     busy: Busy,
     await_job: Option<AwaitJob>,
-) {
-    log::info!("button {label:?}: exec {argv:?}");
-    reporter.info(&format!("Starting {label}…"));
-
-    let Some(proc) = spawn_or_report(&argv, &label, &reporter) else {
+) -> bool {
+    let Some(proc) = start_or_report(&argv, &label, &reporter) else {
         busy.set(false);
-        return;
+        return false;
     };
     busy.set(true);
 
@@ -138,24 +147,17 @@ fn spawn_and_track<R: Reporter + Clone>(
         }
         Err(e) => {
             log::error!("button {label:?}: {e}");
-            // Keep the banner readable; the journal has the child's own output.
-            let msg = e.to_string();
-            let brief: String = msg.chars().take(160).collect();
-            reporter.error(&format!("{label} failed: {brief}"));
+            reporter.error(&format!("{label} failed: {}", brief(&e)));
             // A failed run must not leave the button wedged.
             busy.set(false);
         }
     });
+    true
 }
 
-/// Start a job that reports its own progress, and follow it to its last word.
-///
-/// The job is started with the same argv `spawn_and_track` would use; the
-/// difference is who says how it ended. `busy` is cleared on every ending.
-/// An awaited job stays busy past its last word, until it is over
-/// (`release_after`): the bar is settled by then, but the job may still be
-/// showing a dialog in its own VM, and a second press would stack another
-/// run on it.
+/// Start a job that reports its own progress and follow it to its last word.
+/// `busy` clears on every ending; an awaited job holds it until the job is
+/// over -- see `release_after`.
 fn spawn_and_follow<R: Reporter + Clone>(
     argv: Vec<String>,
     label: String,
@@ -171,55 +173,45 @@ fn spawn_and_follow<R: Reporter + Clone>(
     // knowing it is what keeps its "done" from being taken for this run's.
     let asked = source.clone();
     jobstatus::ask(&asked, move |before| {
-        let baseline = match before {
+        let previous_run = match before {
             Ok(reply) => reply.previous_run().map(str::to_owned),
             Err(e) => {
                 // The bar is the extra; the job must run without it.
                 log::warn!("button {label:?}: no progress will be shown: {e}");
-                spawn_and_track(
+                let started = spawn_and_track(
                     argv,
                     label.clone(),
                     reporter.clone(),
                     busy.clone(),
                     await_job,
                 );
-                // Still busy means it started; a failed spawn has said so itself.
-                let outcome = if busy.get() {
+                let outcome = if started {
                     Update::Unknown {
                         detail: "Started, but its progress cannot be read".to_owned(),
                     }
                 } else {
-                    Update::Failed {
-                        detail: "Could not start".to_owned(),
-                    }
+                    Update::could_not_start()
                 };
                 reporter.progress(&label, &outcome);
                 return;
             }
         };
 
-        log::info!("button {label:?}: exec {argv:?}");
-        reporter.info(&format!("Starting {label}…"));
-        let Some(proc) = spawn_or_report(&argv, &label, &reporter) else {
-            reporter.progress(
-                &label,
-                &Update::Failed {
-                    detail: "Could not start".to_owned(),
-                },
-            );
+        let Some(proc) = start_or_report(&argv, &label, &reporter) else {
+            reporter.progress(&label, &Update::could_not_start());
             busy.set(false);
             return;
         };
 
         let follow = jobstatus::follow(
             source.clone(),
-            baseline.clone(),
+            previous_run.clone(),
             label.clone(),
             reporter.clone(),
             {
                 let (label, reporter) = (label.clone(), reporter.clone());
                 move || match await_job {
-                    Some(job) => release_after(job, source, baseline, label, reporter, busy),
+                    Some(job) => release_after(job, source, previous_run, label, reporter, busy),
                     None => busy.set(false),
                 }
             },
@@ -231,7 +223,7 @@ fn spawn_and_follow<R: Reporter + Clone>(
             Ok(()) => log::info!("button {label:?}: child exited cleanly"),
             Err(e) => {
                 log::error!("button {label:?}: {e}");
-                follow.starter_failed(e.to_string().chars().take(160).collect());
+                follow.starter_failed(brief(&e));
             }
         });
     });
@@ -417,10 +409,7 @@ fn launch_singleton<R: Reporter + Clone>(
     app_id: String,
     argv_exits_quickly: bool,
 ) {
-    log::info!("button {label:?}: exec {argv:?}");
-    reporter.info(&format!("Starting {label}…"));
-
-    let Some(proc) = spawn_or_report(&argv, &label, &reporter) else {
+    let Some(proc) = start_or_report(&argv, &label, &reporter) else {
         busy.set(false);
         return;
     };
@@ -503,9 +492,7 @@ fn launch_singleton<R: Reporter + Clone>(
             Ok(()) => watch_window(),
             Err(e) => {
                 log::error!("button {label:?}: {e}");
-                let msg = e.to_string();
-                let brief: String = msg.chars().take(160).collect();
-                reporter.error(&format!("{label} failed: {brief}"));
+                reporter.error(&format!("{label} failed: {}", brief(&e)));
                 busy.set(false);
             }
         });
@@ -532,9 +519,7 @@ fn launch_singleton<R: Reporter + Clone>(
                 if window_appeared.get() {
                     return;
                 }
-                let msg = e.to_string();
-                let brief: String = msg.chars().take(160).collect();
-                reporter.error(&format!("{label} failed to start: {brief}"));
+                reporter.error(&format!("{label} failed to start: {}", brief(&e)));
                 // The true outcome is already known -- cancel the
                 // still-running poll rather than leaving it to hammer the
                 // compositor for the rest of LAUNCH_GRACE only to arrive at
@@ -593,18 +578,13 @@ where
     });
 }
 
-/// Keep `busy` until a job whose progress bar has already said how it ended is
-/// over, and then let its failure fold, card and banner. No new banner: the
-/// bar has spoken. The journal records the release.
-///
-/// The job says so itself through `closed_from`, within a second. The GIVC
-/// registry is the fallback for a job killed before it could: its admin
-/// service looks at a job only every five seconds. Whichever notices first
-/// releases, and the other stops looking.
+/// Hold `busy` until a job whose bar has already spoken is over, then let its
+/// failure fold. The job's own "closed" (`jobstatus::when_closed`) or the GIVC
+/// registry, whichever notices first; see docs/config.md.
 fn release_after<R: Reporter>(
     job: AwaitJob,
     source: ProgressSource,
-    baseline: Option<String>,
+    previous_run: Option<String>,
     label: String,
     reporter: R,
     busy: Busy,
@@ -630,12 +610,12 @@ fn release_after<R: Reporter>(
     });
 
     let still_held = move || held.get();
-    jobstatus::when_closed(source, baseline, still_held.clone(), {
+    jobstatus::when_closed(source, previous_run, still_held.clone(), {
         let release = release.clone();
         move || release(log::Level::Info, "closed", true)
     });
     after_job_ends(job, still_held, move |end, _| match end {
-        // Not "read": a job that left without saying "closed" was killed, or
+        // No job_closed: it left without saying "closed", so it was killed or
         // never ran, and its card may be the only word there is.
         JobEnd::Gone => release(log::Level::Info, "gone from the registry", false),
         JobEnd::StillRunning => release(log::Level::Warn, "still registered; unlocking", false),
@@ -737,6 +717,10 @@ mod tests {
         fn messages(&self) -> Vec<String> {
             self.0.borrow().clone()
         }
+        fn progress_shown(&self) -> Vec<String> {
+            let shown = self.messages().into_iter();
+            shown.filter(|m| m.starts_with("progress: ")).collect()
+        }
     }
 
     impl Reporter for FakeReporter {
@@ -746,18 +730,11 @@ mod tests {
         fn error(&self, message: &str) {
             self.0.borrow_mut().push(format!("error: {message}"));
         }
-        fn progress(&self, _job: &str, update: &Update) {
+        fn progress(&self, _label: &str, update: &Update) {
             self.0.borrow_mut().push(format!("progress: {update:?}"));
         }
-        fn job_closed(&self, job: &str) {
-            self.0.borrow_mut().push(format!("read: {job}"));
-        }
-    }
-
-    impl FakeReporter {
-        fn progress_shown(&self) -> Vec<String> {
-            let shown = self.messages().into_iter();
-            shown.filter(|m| m.starts_with("progress: ")).collect()
+        fn job_closed(&self, label: &str) {
+            self.0.borrow_mut().push(format!("closed: {label}"));
         }
     }
 
@@ -792,26 +769,32 @@ mod tests {
         }
     }
 
-    /// Pump the loop until the button unlocks, which every ending must do.
-    fn run_until_idle(busy: &Busy, seconds: u64) {
+    /// Pump the loop until `ready`, for at most `seconds`. Says whether it was.
+    fn pump_until(seconds: u64, ready: impl Fn() -> bool) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
-        while busy.get() && std::time::Instant::now() < deadline {
+        while !ready() && std::time::Instant::now() < deadline {
             glib::MainContext::default().iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(!busy.get(), "the button must unlock when the job ends");
+        ready()
+    }
+
+    /// Pump the loop until the button unlocks, which every ending must do.
+    fn run_until_idle(busy: &Busy, seconds: u64) {
+        assert!(
+            pump_until(seconds, || !busy.get()),
+            "the button must unlock when the job ends"
+        );
     }
 
     /// After an awaited job is released, whichever of its two watches did not
     /// release it stops at its next look. Pumped out here: left armed, it
     /// would fire on the next test's thread.
     fn let_the_other_watch_stop(busy: &Busy) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while Rc::strong_count(&busy.0) > 1 && std::time::Instant::now() < deadline {
-            glib::MainContext::default().iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(Rc::strong_count(&busy.0), 1, "a watch is still armed");
+        assert!(
+            pump_until(10, || Rc::strong_count(&busy.0) == 1),
+            "a watch is still armed"
+        );
     }
 
     /// A start that failed says nothing of its own, so the line is still the
@@ -842,11 +825,9 @@ mod tests {
         let busy = Busy::new();
         dispatch(&action, "Import Plans", &reporter, &busy, Some(&source));
 
-        let wait = std::time::Instant::now() + std::time::Duration::from_secs(6);
-        while std::time::Instant::now() < wait {
-            glib::MainContext::default().iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        // Past STARTER_GRACE, then a few seconds of when_closed reading the
+        // stale line.
+        pump_until(6, || false);
         let held = busy.get();
         let said_while_held = reporter.messages();
         std::fs::write(&gone, "").unwrap();
@@ -856,7 +837,7 @@ mod tests {
 
         assert!(held, "still registered: got {said_while_held:?}");
         assert!(
-            !said_while_held.iter().any(|m| m.starts_with("read: ")),
+            !said_while_held.iter().any(|m| m.starts_with("closed: ")),
             "got {said_while_held:?}"
         );
     }
@@ -956,21 +937,13 @@ mod tests {
         let busy = Busy::new();
         dispatch(&action, "Export Plans", &reporter, &busy, Some(&source));
 
-        // Until the bar has its last word AND the registry has been asked since.
-        let pump_until = |ready: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !ready() && std::time::Instant::now() < deadline {
-                glib::MainContext::default().iteration(false);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            ready()
-        };
         let settled = || reporter.progress_shown().iter().any(|m| m.contains("Done"));
-        let held = pump_until(&|| settled() && asked.exists()) && busy.get();
+        // Until the bar has its last word AND the registry has been asked since.
+        let held = pump_until(15, || settled() && asked.exists()) && busy.get();
 
         dispatch(&action, "Export Plans", &reporter, &busy, Some(&source));
         std::fs::write(&gone, "").unwrap();
-        let released = pump_until(&|| !busy.get());
+        let released = pump_until(15, || !busy.get());
         let_the_other_watch_stop(&busy);
         let starts = std::fs::read_to_string(&started).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&dir);
@@ -982,7 +955,7 @@ mod tests {
             1,
             "the second press must not start a run"
         );
-        let said: Vec<String> = reporter.messages().into_iter().collect();
+        let said = reporter.messages();
         let banners: Vec<&String> = said
             .iter()
             .filter(|m| !m.starts_with("progress: "))
@@ -1031,7 +1004,7 @@ mod tests {
         let said = reporter.messages();
         assert_eq!(
             said.last().map(String::as_str),
-            Some("read: Import Plans"),
+            Some("closed: Import Plans"),
             "its failure may fold: the job said it is over; got: {said:?}"
         );
     }

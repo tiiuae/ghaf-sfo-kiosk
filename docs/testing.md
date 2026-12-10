@@ -16,8 +16,7 @@ nix flake check
 
 Runs the build (unit tests execute in the check phase), `clippy --deny warnings`, and `rustfmt`.
 
-The unit tests are in `src/config.rs` and `src/radial.rs`, and cover the parts where a mistake is
-silent rather than loud.
+The unit tests cover the parts where a mistake is silent rather than loud.
 
 `src/config.rs` — the contract with `ghaf-sfo-laptop`:
 
@@ -65,7 +64,9 @@ told:
   actually bounds the radius on the smallest output the product ships on;
 - a bottom-right fan stays inside its box, opens up and to the left, and no two of its boxes overlap;
 - a member takes no pointer input until it has arrived, and none while closing;
-- an arrived member's box never overlaps the trigger, which is why "arrived" is a safe gate.
+- an arrived member's box never overlaps the trigger, which is why "arrived" is a safe gate;
+- the trigger on the kiosk surface sits within half a pixel of the point its members fan out from
+  on the floating one, which nothing but this arithmetic keeps true.
 
 ## 2. A real compositor, no device
 
@@ -95,38 +96,19 @@ ends it red with the job's reason; `DEMO_SILENT=1` starts a job that never repor
 **Unknown** after 20 seconds.
 
 The nested compositor runs the kiosk as its only client, so this cannot show anything over an
-application. That needs a device, with an application open over the tiles and part of a corner
-menu's arc, but not over the corner button:
-
-A kiosk the compositor disconnects is restarted within seconds and looks like a blink. So as the
-kiosk's own user in gui-vm, note `systemctl --user show sfo-kiosk -p NRestarts` first and again at
-the end. It must not have moved, and that user's journal must have no
-`Lost connection to Wayland compositor`.
-
-1. Open the menu. Every member is in front of the application, and the whole screen is dimmed.
-2. Tap the application beside the menu. The menu closes and the application does not react.
-3. Open it again and press a member the application covered. Its action runs.
-4. Press a member that asks first (Clear). The question is in front of the application; a tap
-   beside it cancels and the application does not react.
-5. Run a job. The card and the banner are in front of the application, which still takes touches,
-   on the card too. Afterwards nothing is left on it. Repeat with a second job.
-6. Close a menu with nothing else showing, then tap the application: it reacts.
-7. With a keyboard: open a menu with a click of the touchpad, not a touch, and press Escape. The
-   menu closes. Click the application and type: it takes the keys, also while a banner or a card
-   is up. The exit chord works while a menu is open.
+application: that is [checked on the device](#over-an-open-application).
 
 The corner menu is worth walking by steps rather than by impression, because two of these fail in
 ways that look like nothing at all:
 
 1. Two tiles in one row and a trigger in each bottom corner: Settings left, Transfer right. Walk
-   steps 2–4 on both.
+   steps 2–4 of this list on both.
 2. Click the trigger — the members fan out staggered, the rest of the surface dims, and the trigger
    takes its `:checked` styling. It keeps its own icon; it does not become an ✕.
 3. Escape closes it. Re-open, click the dimmed area — closes. Re-open, click the trigger — closes.
    Double-click the trigger fast, twenty times: the fan ends closed every time and no member fires.
-4. With the fan **closed**, Tab must never land on a member, and a click where a member would be must
-   hit whatever is underneath. An opacity-0 `Fixed` child is still focusable and still clickable, so
-   this is the regression to watch for.
+4. With the fan **closed**, a click where a member would be must hit whatever is underneath. An
+   opacity-0 `Fixed` child is still clickable, so this is the regression to watch for.
 5. Press Network: the fan closes first and `cosmic-settings` comes up above the kiosk, never behind
    an open fan.
 6. Resize the winit window small. The fan must stay inside the surface — the radius is derived from
@@ -135,8 +117,9 @@ ways that look like nothing at all:
 
 The restart screen, driven by its marker file:
 
-8. `touch "$XDG_RUNTIME_DIR/sfo-kiosk-restarting"` — an opaque screen covers the whole surface,
-   over any open fan or card, with a spinner and "Restarting". Nothing under it takes a click.
+8. `touch "$XDG_RUNTIME_DIR/sfo-kiosk-restarting"` — an opaque screen covers the whole kiosk
+   surface, with a spinner and "Restarting", and any open fan, question or Set Time card closes.
+   Nothing under it takes a click.
    `rm` the file — it goes away again. `touch` it before launching the kiosk — it comes up
    already showing.
 
@@ -167,3 +150,25 @@ The restart screen, driven by its marker file:
   ⚙ Settings → Set Time has `sfo-set-time` (in tiiuae/ghaf-sfo-laptop) write the marker, so the
   screen should appear the moment the confirm dialog is dismissed and stay up until the display
   powers off — no window where the kiosk sits there looking idle after the operator acted.
+
+### Over an open application
+
+A kiosk the compositor disconnects is restarted within seconds and looks like a blink. So as the
+kiosk's own user in gui-vm, note `systemctl --user show sfo-kiosk -p NRestarts` first and again at
+the end. It must not have moved, and that user's journal must have no
+`Lost connection to Wayland compositor`.
+
+Then, with an application open over the tiles and over part of a corner menu's arc, but not over
+the corner button:
+
+1. Open the menu. Every member is in front of the application, and the whole screen is dimmed.
+2. Tap the application beside the menu. The menu closes and the application does not react.
+3. Open it again and press a member the application covered. Its action runs.
+4. Press a member that asks first (Clear). The question is in front of the application; a tap
+   beside it cancels and the application does not react.
+5. Run a job. The card and the banner are in front of the application, which still takes touches,
+   on the card too. Afterwards nothing is left on it. Repeat with a second job.
+6. Close a menu with nothing else showing, then tap the application: it reacts.
+7. With a keyboard: open a menu with a click of the touchpad, not a touch, and press Escape. The
+   menu closes. Click the application and type: it takes the keys, also while a banner or a card
+   is up. The exit chord works while a menu is open.

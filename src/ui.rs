@@ -67,12 +67,12 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
     // is shown on every output. `reporter` -- NOT `banner` -- is what buttons
     // and menu items must report through; using the local banner directly is
     // exactly the bug this indirection exists to prevent.
-    let touches = floating::Touches::default();
     let banner = Banner::new();
     shared.register_banner(banner.clone());
     let reporter = shared.reporter();
     let progress = crate::progress::Panel::new();
     shared.register_progress(progress.clone());
+    let touches = floating::Touches::default();
 
     // ── status bar ──────────────────────────────────────────────────────────
     let bar = gtk::CenterBox::new();
@@ -212,12 +212,12 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
     column.append(&floating::spacer());
 
     // The kiosk surface.
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&column));
+    let kiosk_layers = gtk::Overlay::new();
+    kiosk_layers.set_child(Some(&column));
 
     // The floating surface. From here on its stacking is the order things are
     // added in: scrim -> fans -> confirms -> Set Time.
-    let above = floating::layout(&bar, &grid, &banner, &progress);
+    let floating_layers = floating::layout(&bar, &grid, &banner, &progress);
 
     // Scrim FIRST, so every fan sits above the dimming. It dims the whole
     // output, application included: while a menu is open a tap anywhere else
@@ -225,7 +225,7 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
     let scrim = gtk::Box::new(gtk::Orientation::Vertical, 0);
     scrim.add_css_class("kiosk-scrim");
     scrim.set_can_target(false);
-    above.add_overlay(&scrim);
+    floating_layers.add_overlay(&scrim);
 
     // ── the corner menus ────────────────────────────────────────────────────
     let scrim_widget = scrim.clone().upcast::<gtk::Widget>();
@@ -244,9 +244,8 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
                 shared,
                 &mut pending,
             );
-            overlay.add_overlay(&fan.trigger);
-            above.add_overlay(&fan.arc);
-            touches.take_while_visible(&fan.arc);
+            kiosk_layers.add_overlay(&fan.trigger);
+            floating::add_interactive(&floating_layers, &touches, &fan.arc);
             // Link this menu to the SAME menu on every other output, so opening
             // the fan on the laptop opens it on the room's screen too.
             shared.register_fan(&menu.trigger.id, &fan);
@@ -263,8 +262,7 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
         .confirms
         .into_iter()
         .map(|(id, card)| {
-            above.add_overlay(&card.widget);
-            touches.take_while_visible(&card.widget);
+            floating::add_interactive(&floating_layers, &touches, &card.widget);
             // Link this button's card to the SAME button's card on every other
             // output, so the question is asked and answered on both screens.
             shared.register_confirm(&id, &card);
@@ -273,20 +271,18 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
         .collect();
     let confirms = std::rc::Rc::new(confirms);
 
-    // Above the confirm cards, below the restart screen: the Set Time card is a
-    // deliberate flow the operator opened, but a pending restart still trumps it.
+    // Above the confirm cards. A pending restart closes it:
+    // Shared::show_restarting.
     for (id, card) in pending.settimes {
-        above.add_overlay(&card.widget);
-        touches.take_while_visible(&card.widget);
+        floating::add_interactive(&floating_layers, &touches, &card.widget);
         shared.register_settime(&id, &card);
     }
 
     // On top of the kiosk surface: a pending restart covers the desktop, not
-    // the applications. What is open on the floating surface is closed when
-    // it shows -- see Shared::show_restarting. Hidden until the marker file
-    // appears -- see shutdown.rs. Same logo as the bar.
+    // the applications, and closes what is open on the floating surface --
+    // see Shared::show_restarting. Same logo as the bar.
     let restarting = crate::shutdown::build(kiosk.logo.as_deref());
-    overlay.add_overlay(&restarting.widget);
+    kiosk_layers.add_overlay(&restarting.widget);
     shared.register_restarting(restarting);
 
     // Clicking the dimmed area closes whatever opened it.
@@ -325,7 +321,7 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
             }
             gtk::glib::Propagation::Proceed
         });
-        overlay.add_controller(keys);
+        kiosk_layers.add_controller(keys);
     }
 
     // No exit button, deliberately: nothing on screen an operator can press by
@@ -338,8 +334,8 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
     // it -- exactly when a technician wants out. docs/layer-shell-notes.md.
 
     Surfaces {
-        kiosk: overlay.upcast(),
-        floating: above.upcast(),
+        kiosk: kiosk_layers.upcast(),
+        floating: floating_layers.upcast(),
         touches,
     }
 }

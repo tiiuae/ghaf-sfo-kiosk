@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 TII (SSRC) and the Ghaf contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The one place the kiosk talks back to the operator.
+// The kiosk's one-line word to the operator. Progress cards: progress.rs.
 //
 // A revealer of our own, not a dialog: NEVER call .present() on anything but
 // the layer-shell windows of surface.rs, or it becomes an xdg_toplevel listed

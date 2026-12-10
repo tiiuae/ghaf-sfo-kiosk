@@ -32,7 +32,8 @@ const ARM_MS: u32 = 600;
 
 #[derive(Clone)]
 pub struct Confirm {
-    /// Add this to the floating surface ABOVE every fan. Visible while open.
+    /// Add this to the floating surface ABOVE every fan. Visible while open;
+    /// `floating::Touches` watches that.
     pub widget: gtk::Overlay,
     /// Open/closed and nothing else. Never in the widget tree, never drawn: it
     /// is a state cell that happens to emit `toggled`, which is what lets a

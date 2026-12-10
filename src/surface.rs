@@ -22,13 +22,13 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 /// Build the kiosk surface for one output: the desktop, under every
 /// application window.
-pub fn build(
+pub fn build_kiosk(
     app: &gtk::Application,
     monitor: &gtk::gdk::Monitor,
     child: &impl IsA<gtk::Widget>,
 ) -> gtk::ApplicationWindow {
     // OnDemand, never Exclusive. We must not steal focus from a launched app;
-    // we do want focus once the operator touches us.
+    // we do want focus once the operator clicks us.
     let window = whole_output(
         app,
         monitor,
@@ -66,13 +66,9 @@ pub fn build_floating(
 }
 
 /// Whether `window`, from `build_floating` and presented, takes the touches on
-/// its output or lets them through to what is under it.
-///
-/// It covers the whole output and is transparent wherever it shows nothing,
-/// so by default every touch on the application would land on it instead.
-///
-/// False if it could not be done: only a presented window has a surface to
-/// put the region on.
+/// its output or lets them through to what is under it. False if it could not
+/// be done: only a presented window has a surface to put the region on.
+/// See docs/layer-shell-notes.md.
 #[must_use]
 pub fn take_touches(window: &gtk::ApplicationWindow, take: bool) -> bool {
     let Some(surface) = window.surface() else {
@@ -118,10 +114,8 @@ fn whole_output(
 
     window.set_keyboard_mode(keyboard);
 
-    // Explicit, though it is also the gtk4-layer-shell 1.3 default: a compositor
-    // `closed` event must not destroy the window. cosmic-comp sends one when an
-    // output goes away, and we handle that ourselves in outputs.rs so that an
-    // unplugged monitor cannot silently take the kiosk down with it.
+    // Explicit, though the gtk4-layer-shell 1.3 default: outputs.rs handles a
+    // removed output.
     window.set_respect_close(false);
 
     window.set_monitor(Some(monitor));

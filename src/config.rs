@@ -102,7 +102,7 @@ pub struct Confirm {
 
 /// Where a job reports how far it is: the status socket of the VM running it.
 /// See jobstatus.rs.
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ProgressSource {
     #[serde(default)]
     pub host: String,
@@ -696,35 +696,37 @@ pub fn load(path: &Path) -> Result<Kiosk> {
     })
 }
 
+/// Why `source` cannot drive a bar for `action`, if it cannot.
+fn progress_refusal(source: &ProgressSource, action: &Action) -> Option<&'static str> {
+    match action {
+        // A singleton's child is a window, which ends when the operator says.
+        Action::Givc {
+            single_instance: Some(_),
+            ..
+        } => return Some("a single_instance button opens a window, not a job"),
+        Action::Givc { .. } => {}
+        _ => return Some("only a GIVC job reports progress"),
+    }
+    if source.host.trim().is_empty() || source.port == 0 {
+        return Some("it needs a \"host\" and a \"port\"");
+    }
+    let job_ok = !source.job.is_empty()
+        && source
+            .job
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    if !job_ok {
+        return Some("\"job\" must be lowercase letters, digits and hyphens");
+    }
+    None
+}
+
 /// `b.progress` if there is something to ask and a job that will answer, else
 /// None with a warning. Dropped like a bad colour: the button still acts, it
 /// only shows no bar.
 fn usable_progress(b: &Button, action: &Action) -> Option<ProgressSource> {
     let source = b.progress.as_ref()?;
-    let refusal = match action {
-        // A singleton's child is a window, which ends when the operator says.
-        Action::Givc {
-            single_instance: Some(_),
-            ..
-        } => Some("a single_instance button opens a window, not a job"),
-        Action::Givc { .. } => None,
-        _ => Some("only a GIVC job reports progress"),
-    }
-    .or_else(|| {
-        let job_ok = !source.job.is_empty()
-            && source
-                .job
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
-        if source.host.trim().is_empty() || source.port == 0 {
-            Some("it needs a \"host\" and a \"port\"")
-        } else if !job_ok {
-            Some("\"job\" must be lowercase letters, digits and hyphens")
-        } else {
-            None
-        }
-    });
-    if let Some(why) = refusal {
+    if let Some(why) = progress_refusal(source, action) {
         log::warn!("button {:?}: ignoring \"progress\", {why}", b.id);
         return None;
     }
@@ -923,7 +925,7 @@ mod tests {
         );
         // The four that end with a dialog in their VM are awaited as well,
         // which is what keeps the button busy until it is dismissed.
-        let awaited = k
+        let awaited: Vec<&str> = k
             .buttons
             .iter()
             .chain(members())
@@ -937,8 +939,13 @@ mod tests {
                     }
                 )
             })
-            .count();
-        assert_eq!(awaited, 4);
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(
+            awaited,
+            ["update", "export", "export-missions", "import-missions"],
+            "Clear ends with no dialog, so it is not awaited"
+        );
     }
 
     /// A trigger runs nothing; it is a place to put buttons.
@@ -1310,7 +1317,7 @@ mod tests {
         assert!(progress_of(CLEAR_JOB).is_none());
     }
 
-    /// Each of these would be a bar that waits and then says "did not report".
+    /// Each of these would be a bar that can only ever end Unknown.
     #[test]
     fn a_progress_that_cannot_be_asked_is_dropped() {
         for bad in [

@@ -34,6 +34,8 @@ Source read: the `src` of `cosmic-comp-1.2.0.drv` in the ghaf-pinned nixpkgs. (I
 - **`respect_close(false)` plus our own reconciliation.** The compositor does send `closed` on output
   removal; gtk4-layer-shell 1.3 swallows it by default. `outputs.rs` reconciles against
   `Display::monitors()` so an unplugged screen cannot leave a live window with a dead surface.
+  On cosmic-comp 1.8.0 that reconciliation itself ends the kiosk, which is open: see
+  [Never hide it](#never-hide-it).
 - **No keyboard focus until the first click.** If the device ever has to be keyboard-drivable from
   boot with no pointer input at all, that is not achievable on `BOTTOM` in this compositor version —
   and the fix (moving to `Top`) would put application windows _behind_ the kiosk, which defeats the
@@ -69,7 +71,7 @@ shows nothing. On it, bottom to top:
 | Banner, progress cards      | Where they would on the kiosk: `src/floating.rs` repeats its column |
 | Scrim                       | The whole output, application included                              |
 | A corner menu's members     | Fanned out from the trigger, which stays on the kiosk surface       |
-| Confirmation, Set Time card | As before                                                           |
+| Confirmation, Set Time card | Bottom centre and centre, each over its own scrim                   |
 
 The restart screen is not on it: it covers the desktop, not the applications, so a marker file
 that outlives its restart cannot lock the machine. Raising it closes whatever is open here.
@@ -120,7 +122,7 @@ destroying a window goes through the same hide (`outputs.rs`, on removal). Seen 
 Nothing else may hide or re-map either surface: gtk4-layer-shell's `set_monitor` and
 `set_namespace` after `present()` do exactly that.
 
-### What follows for the code
+### What the 1.8.0 source says, and what follows
 
 Source read for this part: cosmic-comp **1.8.0**, the version on the laptop in 2026-12.
 

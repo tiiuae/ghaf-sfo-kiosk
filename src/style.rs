@@ -185,8 +185,8 @@ window.kiosk-floating { background: none; }
 }
 .kiosk-progress-done progressbar progress { background-color: #3fb27f; }
 .kiosk-progress-done .kiosk-progress-state { color: #3fb27f; }
-/* The error banner's palette, as .kiosk-confirm-yes uses it. */
 .kiosk-progress-failed progressbar progress { background-color: #c8414f; }
+/* The error banner's text colour, as .kiosk-confirm-yes uses it. */
 .kiosk-progress-failed .kiosk-progress-state,
 .kiosk-progress-failed .kiosk-progress-detail { color: #ffd9dd; }
 .kiosk-progress-cancelled .kiosk-progress-state { color: #c2ccd8; }

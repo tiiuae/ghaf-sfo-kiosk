@@ -10,7 +10,7 @@
 //!
 //! Three layers, top to bottom: `parse` is the wire format, `Watch` decides
 //! what a series of answers means and has no I/O in it, `follow` does the
-//! asking on the GTK loop. `when_closed` asks on, after the last word, until
+//! asking on the GTK loop. `when_closed` keeps asking after the last word, until
 //! the job itself is over.
 
 use std::cell::{Cell, RefCell};
@@ -69,6 +69,12 @@ impl Update {
         }
     }
 
+    pub fn could_not_start() -> Self {
+        Update::Failed {
+            detail: "Could not start".to_owned(),
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         matches!(self, Update::Running { .. })
     }
@@ -113,10 +119,9 @@ pub enum Reply {
 }
 
 impl Reply {
-    /// For an answer read BEFORE starting the job: the run whose status must
-    /// not be taken for the new run's. A run still `Running` is not one -- a
-    /// start then joins it rather than making a new run (the kiosk restarted
-    /// mid-job), so it is the run to follow.
+    /// The run to ignore, from an answer read BEFORE the start. None while a
+    /// run is in flight: a start joins it (the kiosk restarted mid-job), so it
+    /// is the one to follow.
     pub fn previous_run(&self) -> Option<&str> {
         match self {
             Reply::Status(s) if s.phase != Phase::Running => Some(&s.run),
@@ -190,7 +195,7 @@ pub enum Step {
 pub struct Watch {
     /// The run that was current BEFORE this one was started. Its status is the
     /// previous run's, however final it looks.
-    baseline: Option<String>,
+    previous_run: Option<String>,
     misses: u32,
     /// Whether this run has reported at all. Once it has, only its own last
     /// word ends the watch -- never its starter's.
@@ -202,9 +207,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(baseline: Option<String>) -> Self {
+    pub fn new(previous_run: Option<String>) -> Self {
         Self {
-            baseline,
+            previous_run,
             misses: 0,
             reported: false,
             shown: None,
@@ -212,11 +217,9 @@ impl Watch {
         }
     }
 
-    /// Whatever started the job says it failed. Not the last word yet: the job
-    /// may have run and said why, and its own reason is the better one -- so
-    /// it gets `STARTER_GRACE` to arrive before `reason` is used instead. And
-    /// never the last word for a job that is reporting: `givc-cli` can give up
-    /// on a job that is still running.
+    /// The starter says it failed. The job's own reason is the better one, so
+    /// it gets `STARTER_GRACE` to arrive; and a job that is reporting is never
+    /// ended by its starter -- `givc-cli` can give up on one still running.
     pub fn starter_failed(&mut self, reason: String, elapsed: Duration) {
         self.starter_error = Some((elapsed + STARTER_GRACE, reason));
     }
@@ -235,6 +238,7 @@ impl Watch {
         }
     }
 
+    /// What the answer alone means; `observe` adds the starter's verdict.
     fn judge(&mut self, answer: Result<Reply, String>, elapsed: Duration) -> Step {
         let reply = match answer {
             Ok(reply) => {
@@ -251,7 +255,7 @@ impl Watch {
         };
 
         let status = match reply {
-            Reply::Status(s) if Some(s.run.as_str()) != self.baseline.as_deref() => s,
+            Reply::Status(s) if Some(s.run.as_str()) != self.previous_run.as_deref() => s,
             // Idle, or still the previous run: this one has not reported yet.
             _ => {
                 if elapsed >= START_GRACE {
@@ -369,12 +373,12 @@ struct Following<R> {
 }
 
 /// Follow a job that has just been started to its last word, showing each
-/// change through `reporter`. `baseline` is the run that was current before
+/// change through `reporter`. `previous_run` is the run that was current before
 /// the start -- see `Watch`. Every ending is shown here, and `on_finish` runs
 /// once after it.
 pub fn follow<R, F>(
     source: ProgressSource,
-    baseline: Option<String>,
+    previous_run: Option<String>,
     label: String,
     reporter: R,
     on_finish: F,
@@ -383,7 +387,7 @@ where
     R: Reporter + Clone,
     F: FnOnce() + 'static,
 {
-    let watch = Rc::new(RefCell::new(Watch::new(baseline)));
+    let watch = Rc::new(RefCell::new(Watch::new(previous_run)));
     let started = Instant::now();
     poll(Rc::new(Following {
         source,
@@ -396,9 +400,7 @@ where
     FollowHandle { watch, started }
 }
 
-/// How long to wait before the next question: often at first, when most
-/// answers change, then steadily.
-fn pause(asking_since: Instant) -> Duration {
+fn poll_interval(asking_since: Instant) -> Duration {
     if asking_since.elapsed() < EAGER_FOR {
         POLL_EAGER
     } else {
@@ -409,7 +411,7 @@ fn pause(asking_since: Instant) -> Duration {
 /// One question after a pause, then itself again: never two in flight, and
 /// nothing scheduled after the last word.
 fn poll<R: Reporter + Clone>(f: Rc<Following<R>>) {
-    glib::timeout_add_local_once(pause(f.started), move || {
+    glib::timeout_add_local_once(poll_interval(f.started), move || {
         let source = f.source.clone();
         ask(&source, move |answer| {
             if let Err(e) = &answer {
@@ -440,25 +442,25 @@ fn poll<R: Reporter + Clone>(f: Rc<Following<R>>) {
 struct Closing {
     source: ProgressSource,
     /// The run before the one waited on: its "closed" is not this one's.
-    baseline: Option<String>,
+    previous_run: Option<String>,
     since: Instant,
     wanted: Box<dyn Fn() -> bool>,
     done: Box<dyn FnOnce()>,
 }
 
-/// Ask until a run other than `baseline` says it is closed, then run `done`;
+/// Ask until a run other than `previous_run` says it is closed, then run `done`;
 /// stop asking, and never run it, once `wanted` is false.
 ///
 /// A socket that cannot be asked is simply asked again -- `wanted` is what
 /// ends the wait for a job that never says.
-pub fn when_closed<W, F>(source: ProgressSource, baseline: Option<String>, wanted: W, done: F)
+pub fn when_closed<W, F>(source: ProgressSource, previous_run: Option<String>, wanted: W, done: F)
 where
     W: Fn() -> bool + 'static,
     F: FnOnce() + 'static,
 {
     ask_if_closed(Closing {
         source,
-        baseline,
+        previous_run,
         since: Instant::now(),
         wanted: Box::new(wanted),
         done: Box::new(done),
@@ -466,14 +468,14 @@ where
 }
 
 fn ask_if_closed(c: Closing) {
-    glib::timeout_add_local_once(pause(c.since), move || {
+    glib::timeout_add_local_once(poll_interval(c.since), move || {
         if !(c.wanted)() {
             return;
         }
         let source = c.source.clone();
         ask(&source, move |answer| {
             let closed = matches!(&answer, Ok(Reply::Status(s))
-                if s.closed && Some(s.run.as_str()) != c.baseline.as_deref());
+                if s.closed && Some(s.run.as_str()) != c.previous_run.as_deref());
             if !closed {
                 ask_if_closed(c);
             } else if (c.wanted)() {
@@ -569,7 +571,7 @@ mod tests {
         }
     }
 
-    /// The reason `baseline` exists: without it, the bar would turn green the
+    /// The reason `previous_run` exists: without it, the bar would turn green the
     /// instant Clear is pressed a second time.
     #[test]
     fn the_previous_runs_last_word_is_not_this_runs() {

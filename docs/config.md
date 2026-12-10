@@ -91,18 +91,17 @@ A button that cannot be undone should not act on the press. `confirm` puts a car
 
 Absent — the default, and what every button did before this existed — the press acts immediately.
 
-It is an **in-window overlay, not a dialog**, for the reason in `ui.rs`: any other `gtk::Window`
-becomes an xdg_toplevel floating above the kiosk and listed in alt-tab. The card is stacked above
-the grid and above any fan.
+It is **drawn by the kiosk, not a dialog**, for the reason in `ui.rs`: any other `gtk::Window`
+becomes an xdg_toplevel, listed in alt-tab. The card is on the kiosk's floating surface (see
+[`layer-shell-notes.md`](layer-shell-notes.md)), above the grid and above any fan.
 
-Three things worth knowing, because none of them is visible in the JSON:
+Four things worth knowing, because none of them is visible in the JSON:
 
 - **It appears on every output.** The same button's card on two screens opens, cancels and confirms
   as one, the way a menu already does. Confirming on either screen runs the action exactly once.
 - **Dismissal only ever cancels.** The cancel button, a tap on the dimmed area, and Escape all
   cancel; nothing but the confirm button acts. A stray tap is therefore always the safe outcome.
-  The card shows over whatever application is open and dims it; while it is up it has every
-  touch.
+- **It shows over whatever application is open**, and dims it; while it is up it has every touch.
 - **The confirm button is dead for the first 600 ms**, and visibly dimmed while it is. A double tap
   is roughly 250–500 ms, so a second contact from the same gesture cannot reach it. The card also
   sits at the bottom of the surface, where the grid never puts a tile and SFO's one confirming
@@ -166,22 +165,25 @@ shows it at once. While a followed job runs, a second press of its button is ign
 that can no longer be learned (the registry cannot be asked, or fifteen minutes pass): a job that
 ends with a dialog in its own VM is not over until that is dismissed.
 
+The job says it is over itself, by reporting its outcome as `-closed`, and the kiosk hears that in
+about a second. Only this run's counts: the previous run's `-closed` is still on the line when a
+start fails. The GIVC registry is only the fallback, for a job killed before it could say so:
+GIVC looks at a job every five seconds, which is too slow to wait on after the operator has pressed
+OK. In the registry, a job that exited non-zero stays listed, as `PoweredOff`; that status is read
+as ended.
+
 A failure is on show twice, on the card and on the error banner, for fifteen seconds. Once an
 awaited job says it is over both fold away, though never before the failure has been shown for five
 seconds: the operator has pressed OK on the job's own dialog, or it had none and five seconds is
 what they get to read it. A job that is not awaited keeps the fifteen.
 
-The job says it is over itself, by reporting its outcome as `-closed`, and the kiosk hears that in
-about a second. Only this run's counts: the previous run's `-closed` is still on the line when a
-start fails. The GIVC registry is only the fallback, for a job killed before it could say so:
-GIVC looks at a job every five seconds, which is too slow to wait on after the operator has pressed
-OK. There a job that exited non-zero stays listed, as `PoweredOff`; that status is read as ended.
-
 `progress` is honoured on a `givc-app` or `givc-service` job only. On a `single_instance` launcher,
 an `exec` or anything that runs nothing it is ignored with a warning, as is one with no host, no
 port, or a job name outside `[a-z0-9-]+`. With `progress`, `await_completion` no longer decides what
 is _said_ — the job's own last word does, and no "finished" banner follows. It only keeps the
-button busy until the job is gone.
+button busy until the job is gone. The one exception is a status socket that gives no usable answer
+before the start: the job then runs as it does without `progress`, and the card says its progress
+cannot be read.
 
 ## Menus
 
@@ -384,12 +386,12 @@ which is the one button whose failure hides several others.
 
 One bad button never takes the kiosk down.
 
-| Condition                                             | Result                                                            |
-| ----------------------------------------------------- | ----------------------------------------------------------------- |
-| Unknown `kind`, or a missing field                    | Button renders **dimmed**; pressing it says why                   |
-| Command cannot be spawned                             | Red banner with the error; full argv at `error!` in the journal   |
-| Command still running after 20 s                      | Killed, and the banner says so                                    |
-| Malformed JSON, `version` too new, or `buttons` empty | **Fatal.** The kiosk exits non-zero and the desktop shows through |
+| Condition                                             | Result                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Unknown `kind`, or a missing field                    | Button renders **dimmed**; pressing it says why                                            |
+| Command cannot be spawned                             | Red banner with the error; full argv at `error!` in the journal                            |
+| Command exits non-zero                                | Red banner with the error, unless its `single_instance` window is already up. Never killed |
+| Malformed JSON, `version` too new, or `buttons` empty | **Fatal.** The kiosk exits non-zero and the desktop shows through                          |
 
 That last row is the deliberate exception: a kiosk that starts with no buttons hides the desktop and
 offers nothing, which is strictly worse than failing loudly into the journal.

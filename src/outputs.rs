@@ -17,7 +17,7 @@ use crate::config::Kiosk;
 /// One output and its surfaces.
 struct Screen {
     monitor: gtk::gdk::Monitor,
-    desktop: gtk::ApplicationWindow,
+    kiosk: gtk::ApplicationWindow,
     floating: gtk::ApplicationWindow,
 }
 
@@ -74,7 +74,9 @@ fn reconcile(
         let still_there = live.contains(&screen.monitor) && screen.monitor.is_valid();
         if !still_there {
             log::info!("output removed; destroying its kiosk surfaces");
-            screen.desktop.destroy();
+            // cosmic-comp 1.8.0 disconnects us on this destroy. Open:
+            // docs/layer-shell-notes.md.
+            screen.kiosk.destroy();
             screen.floating.destroy();
         }
         still_there
@@ -101,16 +103,16 @@ fn reconcile(
             (f64::from(size.width()), f64::from(size.height())),
             shared,
         );
-        let desktop = crate::surface::build(app, &monitor, &content.kiosk);
-        let floating = crate::surface::build_floating(app, &monitor, &content.floating);
-        desktop.present();
-        floating.present();
-        content.touches.attach(&floating);
-        held.push(Screen {
+        let screen = Screen {
+            kiosk: crate::surface::build_kiosk(app, &monitor, &content.kiosk),
+            floating: crate::surface::build_floating(app, &monitor, &content.floating),
             monitor,
-            desktop,
-            floating,
-        });
+        };
+        screen.kiosk.present();
+        screen.floating.present();
+        // After present: the input region needs a surface.
+        content.touches.attach(&screen.floating);
+        held.push(screen);
     }
 
     if held.is_empty() {

@@ -1,14 +1,10 @@
 // SPDX-FileCopyrightText: 2026 TII (SSRC) and the Ghaf contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What shows above the applications.
-//!
-//! The kiosk surface is the desktop, so an open application covers it. What
-//! the operator must see or answer whatever is open goes on a second surface
-//! per output, above everything; surface.rs builds both. This module lays out
-//! the part of it that is only read, the banner and the progress cards, and
-//! decides when the surface takes the touches on its output. ui.rs stacks the
-//! menus and the questions on top.
+//! What shows above the applications. The banner and the progress cards are
+//! laid out here, and `Touches` decides when the floating surface takes the
+//! touches on its output; ui.rs stacks the menus and the questions on top.
+//! See docs/layer-shell-notes.md.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -19,12 +15,11 @@ use gtk::prelude::*;
 use crate::banner::Banner;
 use crate::progress::Panel;
 
-/// Whether the floating surface takes the touches on its output. It does
-/// while a menu or a question on it is open: a tap beside a menu must close
-/// the menu, not press what is under it. Otherwise they go to what is
-/// underneath, through a banner or a card too.
+/// Whether the floating surface takes the touches on its output: only while
+/// a menu or a question on it is open, so a tap beside a menu closes the menu
+/// and presses nothing. Otherwise they pass through, a banner or a card too.
 ///
-/// Cheap to clone; clones are the same.
+/// Cheap to clone; clones share one state.
 #[derive(Clone, Default)]
 pub struct Touches {
     // Weak throughout: every widget here holds this through its handler, and
@@ -37,14 +32,15 @@ pub struct Touches {
 
 impl Touches {
     /// Take them for as long as `widget`, a menu or a question, is visible.
-    pub fn take_while_visible(&self, widget: &impl IsA<gtk::Widget>) {
+    fn take_while_visible(&self, widget: &impl IsA<gtk::Widget>) {
         self.takers.borrow_mut().push(widget.as_ref().downgrade());
         let me = self.clone();
         widget.connect_visible_notify(move |_| me.apply());
     }
 
-    /// Decide for `window`, from `surface::build_floating` and already
-    /// presented, now and from here on.
+    /// Start deciding for `window`. It must be the one from
+    /// `surface::build_floating`, already presented: the input region needs a
+    /// surface.
     pub fn attach(&self, window: &gtk::ApplicationWindow) {
         self.window.replace(Some(window.downgrade()));
         self.taken.set(None);
@@ -60,19 +56,25 @@ impl Touches {
             .iter()
             .filter_map(|w| w.upgrade())
             .any(|w| w.get_visible());
-        if self.taken.get() != Some(take) && crate::surface::take_touches(&window, take) {
+        if self.taken.get() == Some(take) {
+            return;
+        }
+        if crate::surface::take_touches(&window, take) {
             self.taken.set(Some(take));
         }
     }
 }
 
-/// Lay out what is only read: the banner under the status bar and the
-/// progress cards under the tiles, each where it would sit on the kiosk.
-/// What is returned is the floating surface's content; overlays added to it
-/// go above both.
-///
-/// Both surfaces cover the same output, so repeating the kiosk's column with
-/// stand-ins the size of its `bar` and `grid` is all the alignment takes.
+/// Add a menu or a question to the floating surface's content: above
+/// everything added so far, and it takes the output's touches while visible.
+pub fn add_interactive(layers: &gtk::Overlay, touches: &Touches, widget: &impl IsA<gtk::Widget>) {
+    layers.add_overlay(widget);
+    touches.take_while_visible(widget);
+}
+
+/// The floating surface's content: the banner under the status bar and the
+/// progress cards under the tiles, placed by stand-ins the size of the
+/// kiosk's `bar` and `grid`. Overlays added to it go above both.
 pub fn layout(
     bar: &impl IsA<gtk::Widget>,
     grid: &impl IsA<gtk::Widget>,
@@ -92,9 +94,9 @@ pub fn layout(
     progress.widget.set_valign(gtk::Align::Start);
     below.append(&progress.widget);
 
-    let tiles = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    tiles.set_halign(gtk::Align::Center);
-    same_size(Both, &[grid.as_ref(), tiles.upcast_ref()]);
+    let grid_stand_in = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    grid_stand_in.set_halign(gtk::Align::Center);
+    same_size(Both, &[grid.as_ref(), grid_stand_in.upcast_ref()]);
 
     // The status bar's height, twice: once to start the column under it,
     // once to start the banner under it.
@@ -112,7 +114,7 @@ pub fn layout(
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&bar_in_column);
     column.append(&above);
-    column.append(&tiles);
+    column.append(&grid_stand_in);
     column.append(&below);
 
     // Over the column, not in it: a banner must not push the cards down.

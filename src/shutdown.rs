@@ -13,8 +13,9 @@
 //! correction that will restart, well before the host's own delay. Anything
 //! else that wants this screen can touch the same file.
 //!
-//! The overlay is an in-window widget stacked above everything else in the
-//! same `gtk::Overlay` -- never a `gtk::Window`, for the reason ui.rs gives.
+//! The screen is an in-window widget on top of the kiosk surface -- never a
+//! `gtk::Window`, for the reason ui.rs gives. Showing it closes what is open
+//! on the floating surface above it: `Shared::show_restarting`.
 //! Once shown it stays: the system is going, there is nothing to go back to.
 //! `hide` is only for the marker being removed again.
 
@@ -33,7 +34,7 @@ const MARKER: &str = "sfo-kiosk-restarting";
 
 #[derive(Clone)]
 pub struct Restarting {
-    /// Add to the overlay ABOVE every card.
+    /// Add on top of the kiosk surface.
     pub widget: gtk::Box,
     spinner: gtk::Spinner,
 }

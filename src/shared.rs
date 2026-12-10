@@ -38,32 +38,39 @@ pub struct Broadcast {
 }
 
 impl Broadcast {
-    fn push(&self, banner: Banner) {
+    fn push_banner(&self, banner: Banner) {
         self.banners.borrow_mut().push(banner);
     }
 
     fn push_panel(&self, panel: Panel) {
-        // Cloned first, for the reason `info` clones.
+        // Cloned first, as `banners` is.
         let running = self.running.borrow().clone();
         for (job, update) in &running {
             panel.update(job, update);
         }
         self.panels.borrow_mut().push(panel);
     }
+
+    /// A snapshot: a banner's timer callback can re-enter, and a borrow held
+    /// across a call into one would panic.
+    fn banners(&self) -> Vec<Banner> {
+        self.banners.borrow().clone()
+    }
+
+    /// A snapshot, as `banners`.
+    fn panels(&self) -> Vec<Panel> {
+        self.panels.borrow().clone()
+    }
 }
 
 impl Reporter for Broadcast {
     fn info(&self, message: &str) {
-        // Collected first: a banner's timer callback can re-enter, and holding
-        // the borrow across `info` would panic.
-        let banners: Vec<Banner> = self.banners.borrow().clone();
-        for b in &banners {
+        for b in &self.banners() {
             b.info(message);
         }
     }
     fn error(&self, message: &str) {
-        let banners: Vec<Banner> = self.banners.borrow().clone();
-        for b in &banners {
+        for b in &self.banners() {
             b.error(message);
         }
     }
@@ -75,21 +82,24 @@ impl Reporter for Broadcast {
                 running.push((job.to_owned(), update.clone()));
             }
         }
-        let panels: Vec<Panel> = self.panels.borrow().clone();
-        for p in &panels {
+        for p in &self.panels() {
             p.update(job, update);
         }
     }
     fn job_closed(&self, job: &str) {
-        let banners: Vec<Banner> = self.banners.borrow().clone();
-        for b in &banners {
+        for b in &self.banners() {
             b.job_closed(job);
         }
-        let panels: Vec<Panel> = self.panels.borrow().clone();
-        for p in &panels {
+        for p in &self.panels() {
             p.job_closed(job);
         }
     }
+}
+
+/// The values of a keyed list, cloned out so that nothing called on them runs
+/// under the borrow.
+fn handles<T: Clone>(list: &RefCell<Vec<(String, T)>>) -> Vec<T> {
+    list.borrow().iter().map(|(_, v)| v.clone()).collect()
 }
 
 type SetTimeModels = Rc<RefCell<Vec<(String, Rc<Model>)>>>;
@@ -143,7 +153,7 @@ impl Shared {
     }
 
     pub fn register_banner(&self, banner: Banner) {
-        self.reporter.push(banner);
+        self.reporter.push_banner(banner);
     }
 
     /// One output's progress cards; a job already running is shown at once.
@@ -182,7 +192,7 @@ impl Shared {
     /// Drop registrations whose surface has been destroyed.
     ///
     /// Unplugging a screen destroys its window (outputs.rs); without this, every
-    /// replug grows both lists and banners are "shown" on dead surfaces. No root
+    /// replug grows every list and banners are "shown" on dead surfaces. No root
     /// is GTK's cheapest liveness test.
     pub fn prune(&self) {
         self.reporter
@@ -301,29 +311,19 @@ impl Shared {
         self.restarting.borrow_mut().push(restarting);
     }
 
+    /// Close every menu and question: they are on the floating surface, above
+    /// the restart screen that is meant to cover them.
+    fn close_floating(&self) {
+        handles(&self.fans).iter().for_each(Fan::close);
+        handles(&self.confirms).iter().for_each(Confirm::close);
+        handles(&self.settimes).iter().for_each(SetTime::close);
+    }
+
     /// Raise the restart screen on every output. Cloned out of the cell first,
-    /// matching `Broadcast::info`: a `show` must not run while the borrow is held.
-    ///
-    /// Menus and questions are closed first: they are on the floating surface,
-    /// above the screen that is meant to cover them.
+    /// as `Broadcast::banners` is: a `show` must not run while the borrow is held.
     pub fn show_restarting(&self) {
         self.restart_pending.set(true);
-        let fans: Vec<Fan> = self.fans.borrow().iter().map(|(_, f)| f.clone()).collect();
-        fans.iter().for_each(Fan::close);
-        let confirms: Vec<Confirm> = self
-            .confirms
-            .borrow()
-            .iter()
-            .map(|(_, c)| c.clone())
-            .collect();
-        confirms.iter().for_each(Confirm::close);
-        let settimes: Vec<SetTime> = self
-            .settimes
-            .borrow()
-            .iter()
-            .map(|(_, s)| s.clone())
-            .collect();
-        settimes.iter().for_each(SetTime::close);
+        self.close_floating();
         let all: Vec<Restarting> = self.restarting.borrow().clone();
         for r in &all {
             r.show();

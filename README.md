@@ -41,7 +41,7 @@ check by looking at one laptop.
 kiosk is a `wlr-layer-shell` surface on the **`BOTTOM`** layer.
 
 ```
-OVERLAY    ─ banner, progress, open menu  ← transparent wherever it shows nothing
+OVERLAY    ─ what the kiosk says or asks  ← transparent wherever it shows nothing
 TOP        ─ cosmic-panel / dock          ← hidden while the kiosk runs
 ──────────── normal windows                ← come on top
 BOTTOM     ─ THE KIOSK                     ← "the desktop"
@@ -68,8 +68,8 @@ seen whatever application is open. A banner, a progress card, an open corner men
 and the Set Time card go on a second surface per output, on `OVERLAY`. It is transparent wherever
 it shows nothing, never has the keyboard, and takes touches only while a menu or a question is open
 — see [`docs/layer-shell-notes.md`](docs/layer-shell-notes.md#the-floating-surface). The corner buttons
-themselves stay on the desktop, as does the restart screen: an application over a corner hides its
-button.
+themselves stay on the desktop: an application over a corner hides its button. The restart screen
+stays there too, so it covers the desktop and never the applications.
 
 ## Building
 

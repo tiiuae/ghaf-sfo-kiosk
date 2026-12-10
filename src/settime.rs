@@ -4,8 +4,9 @@
 //! The operator's clock-set card.
 //!
 //! An in-window overlay, not a dialog, for the reason ui.rs gives: any other
-//! `gtk::Window` becomes an xdg_toplevel floating above the kiosk and listed in
-//! alt-tab. This replaces the old yad script (`sfo-set-time` in
+//! `gtk::Window` becomes an xdg_toplevel listed in alt-tab. On the floating
+//! surface, above the confirm cards: it shows over whatever application is
+//! open. This replaces the old yad script (`sfo-set-time` in
 //! tiiuae/ghaf-sfo-laptop): the kiosk now owns the whole flow.
 //!
 //! Shaped like `confirm::Confirm`: a widget plus one never-drawn
@@ -225,7 +226,7 @@ impl Model {
 #[derive(Clone)]
 pub struct SetTime {
     /// Add this to the floating surface ABOVE every confirm card. Visible
-    /// while open.
+    /// while open; `floating::Touches` watches that.
     pub widget: gtk::Overlay,
     /// Open/closed, never drawn -- the state cell shared.rs drives.
     state: gtk::ToggleButton,

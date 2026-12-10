@@ -203,7 +203,8 @@ pub struct Fan {
     /// The corner button. Add it to the kiosk surface.
     pub trigger: gtk::ToggleButton,
     /// The members. Add it to the floating surface, ABOVE the scrim. Visible
-    /// only from the menu opening until it has folded shut.
+    /// only from the menu opening until it has folded shut;
+    /// `floating::Touches` watches that.
     pub arc: gtk::Fixed,
 }
 
@@ -276,12 +277,12 @@ where
         gtk::Align::Start
     };
 
-    let fixed = gtk::Fixed::new();
-    fixed.add_css_class("kiosk-radial");
-    fixed.set_halign(corner);
-    fixed.set_valign(gtk::Align::End);
-    fixed.set_size_request(geom.width.ceil() as i32, geom.height.ceil() as i32);
-    fixed.set_visible(false);
+    let arc = gtk::Fixed::new();
+    arc.add_css_class("kiosk-radial");
+    arc.set_halign(corner);
+    arc.set_valign(gtk::Align::End);
+    arc.set_size_request(geom.width.ceil() as i32, geom.height.ceil() as i32);
+    arc.set_visible(false);
 
     // ToggleButton for open/closed state and `:checked` styling. The cog does
     // NOT become an X when open: an X here reads as "close the menu", and a
@@ -324,7 +325,7 @@ where
                 trigger.set_active(false);
             }
         });
-        fixed.add_controller(click);
+        arc.add_controller(click);
     }
 
     // Box position from a circle centre; the circle is at the top of the box.
@@ -402,7 +403,7 @@ where
             }
         }
 
-        fixed.put(&button, collapsed.0, collapsed.1);
+        arc.put(&button, collapsed.0, collapsed.1);
         button.set_visible(false);
         targets.push(box_at(geom.items[i]));
         sats.push(button);
@@ -415,7 +416,7 @@ where
     let generation = Rc::new(Cell::new(0u64));
 
     trigger.connect_toggled({
-        let fixed = fixed.clone();
+        let arc = arc.clone();
         let scrim = scrim.clone();
         let sats = sats.clone();
         let targets = targets.clone();
@@ -432,7 +433,7 @@ where
 
             if opening {
                 // First: an arc that is visible is what takes the touches.
-                fixed.set_visible(true);
+                arc.set_visible(true);
                 scrim.add_css_class("kiosk-scrim-open");
                 scrim.set_can_target(true);
                 for s in sats.iter() {
@@ -445,18 +446,18 @@ where
             }
 
             // Unrealized: no frame clock to animate with, so snap.
-            let Some(_) = fixed.frame_clock() else {
-                settle(&fixed, &sats, &targets, collapsed, opening);
+            let Some(_) = arc.frame_clock() else {
+                settle(&arc, &sats, &targets, collapsed, opening);
                 return;
             };
 
             let n = sats.len();
             let begin: Cell<Option<i64>> = Cell::new(None);
-            let fixed2 = fixed.clone();
+            let arc2 = arc.clone();
             let sats2 = sats.clone();
             let targets2 = targets.clone();
             let generation2 = generation.clone();
-            fixed.add_tick_callback(move |_, clock| {
+            arc.add_tick_callback(move |_, clock| {
                 if generation2.get() != mine {
                     return glib::ControlFlow::Break;
                 }
@@ -481,7 +482,7 @@ where
                         1.0 - ease_out_cubic(p)
                     };
                     let (tx, ty) = targets2[i];
-                    fixed2.move_(
+                    arc2.move_(
                         s,
                         collapsed.0 + (tx - collapsed.0) * travelled,
                         collapsed.1 + (ty - collapsed.1) * travelled,
@@ -497,7 +498,7 @@ where
                         for s in sats2.iter() {
                             s.set_visible(false);
                         }
-                        fixed2.set_visible(false);
+                        arc2.set_visible(false);
                     }
                     glib::ControlFlow::Break
                 } else {
@@ -507,15 +508,12 @@ where
         }
     });
 
-    Fan {
-        trigger,
-        arc: fixed,
-    }
+    Fan { trigger, arc }
 }
 
 /// Put every member straight into its end state, with no animation.
 fn settle(
-    fixed: &gtk::Fixed,
+    arc: &gtk::Fixed,
     sats: &[gtk::Button],
     targets: &[(f64, f64)],
     collapsed: (f64, f64),
@@ -523,12 +521,12 @@ fn settle(
 ) {
     for (i, s) in sats.iter().enumerate() {
         let (x, y) = if opening { targets[i] } else { collapsed };
-        fixed.move_(s, x, y);
+        arc.move_(s, x, y);
         s.set_opacity(if opening { 1.0 } else { 0.0 });
         s.set_can_target(takes_taps(opening, 1.0));
         s.set_visible(opening);
     }
-    fixed.set_visible(opening);
+    arc.set_visible(opening);
 }
 
 /// One member: a button the size of the whole box, drawing only a circle.

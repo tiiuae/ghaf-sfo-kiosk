@@ -19,11 +19,11 @@ use gtk::prelude::*;
 use crate::jobstatus::Update;
 
 /// How long a finished or cancelled card stays before it folds away.
-const DONE_TIME: Duration = Duration::from_secs(2);
+const SETTLED_TIME: Duration = Duration::from_secs(2);
 /// Longer, for the reason banner.rs gives an error longer: the card may be the
 /// only place the outcome is shown. A failure's is cut to `banner::FAILURE_MIN`
 /// once an awaited job says it is over -- see `Panel::job_closed`.
-const UNRESOLVED_TIME: Duration = Duration::from_secs(15);
+const PROBLEM_TIME: Duration = Duration::from_secs(15);
 /// Microseconds between sweeps of a bar with no percentage.
 const PULSE_US: i64 = 120_000;
 /// Enough for a status line; past it the label ellipsizes rather than
@@ -54,12 +54,19 @@ struct Row {
 }
 
 impl Row {
-    fn new(job: &str) -> Self {
+    /// Makes every pulse and hide timer armed so far stale.
+    fn next_generation(&self) -> u64 {
+        let next = self.generation.get().wrapping_add(1);
+        self.generation.set(next);
+        next
+    }
+
+    fn new(label: &str) -> Self {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
         card.add_css_class("kiosk-progress-card");
 
         let head = gtk::CenterBox::new();
-        let title = gtk::Label::new(Some(job));
+        let title = gtk::Label::new(Some(label));
         title.add_css_class("kiosk-progress-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(TEXT_WIDTH_CHARS);
@@ -138,28 +145,34 @@ impl Panel {
         }
     }
 
-    /// The card for `job`, made on first use and kept: a job runs again.
-    fn row(&self, job: &str) -> Rc<Row> {
-        if let Some((_, row)) = self.rows.borrow().iter().find(|(j, _)| j == job) {
-            return row.clone();
+    fn find(&self, label: &str) -> Option<Rc<Row>> {
+        let rows = self.rows.borrow();
+        let (_, row) = rows.iter().find(|(l, _)| l == label)?;
+        Some(row.clone())
+    }
+
+    /// The card of the button labelled `label`, made on first use and kept: a
+    /// job runs again.
+    fn row(&self, label: &str) -> Rc<Row> {
+        if let Some(row) = self.find(label) {
+            return row;
         }
-        let row = Rc::new(Row::new(job));
+        let row = Rc::new(Row::new(label));
         self.widget.append(&row.revealer);
-        self.rows.borrow_mut().push((job.to_owned(), row.clone()));
+        self.rows.borrow_mut().push((label.to_owned(), row.clone()));
         row
     }
 
-    pub fn update(&self, job: &str, update: &Update) {
-        let row = self.row(job);
-        let mine = row.generation.get().wrapping_add(1);
-        row.generation.set(mine);
+    pub fn update(&self, label: &str, update: &Update) {
+        let row = self.row(label);
+        let mine = row.next_generation();
 
         for class in OUTCOME_CLASSES {
             row.card.remove_css_class(class);
         }
         row.revealer.set_reveal_child(true);
 
-        let hide_after = match update {
+        let fold_after = match update {
             Update::Running { fraction, detail } => {
                 row.detail.set_text(detail);
                 match fraction {
@@ -183,42 +196,39 @@ impl Panel {
             }
             Update::Done { detail } => {
                 row.conclude("kiosk-progress-done", "Done", detail, 1.0);
-                Some(DONE_TIME)
+                Some(SETTLED_TIME)
             }
             Update::Failed { detail } => {
                 // Where the job stopped, which is part of what went wrong.
                 let reached = row.bar.fraction();
                 row.conclude("kiosk-progress-failed", "Failed", detail, reached);
-                Some(UNRESOLVED_TIME)
+                Some(PROBLEM_TIME)
             }
             Update::Cancelled { detail } => {
                 // Emptied: nothing it reached is claimed as done.
                 row.conclude("kiosk-progress-cancelled", "Cancelled", detail, 0.0);
-                Some(DONE_TIME)
+                Some(SETTLED_TIME)
             }
             Update::Unknown { detail } => {
                 row.conclude("kiosk-progress-unknown", "Unknown", detail, 0.0);
-                Some(UNRESOLVED_TIME)
+                Some(PROBLEM_TIME)
             }
         };
 
         let failed = matches!(update, Update::Failed { .. });
         row.failed_since.set(failed.then(Instant::now));
-        if let Some(time) = hide_after {
+        if let Some(time) = fold_after {
             row.hide_after(time, mine);
         }
     }
 
-    /// The job is over, so a failure still on show need not sit out
-    /// `UNRESOLVED_TIME`: the operator has dismissed its dialog, or it had
-    /// none and `FAILURE_MIN` is what they get to read it. Unknown stays: its
-    /// card is the only word there was.
-    pub fn job_closed(&self, job: &str) {
-        let found = self.rows.borrow().iter().find(|(j, _)| j == job).cloned();
-        let Some((_, row)) = found else { return };
+    /// A failure still on show folds after `banner::FAILURE_MIN`, not
+    /// `PROBLEM_TIME`: see `Reporter::job_closed`. Unknown stays: its card is
+    /// the only word there was.
+    pub fn job_closed(&self, label: &str) {
+        let Some(row) = self.find(label) else { return };
         if let Some(since) = row.failed_since.get() {
-            let mine = row.generation.get().wrapping_add(1);
-            row.generation.set(mine);
+            let mine = row.next_generation();
             row.hide_after(crate::banner::failure_time_left(since.elapsed()), mine);
         }
     }
