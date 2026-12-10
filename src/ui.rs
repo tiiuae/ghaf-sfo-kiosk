@@ -54,6 +54,8 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
     let banner = Banner::new();
     shared.register_banner(banner.clone());
     let reporter = shared.reporter();
+    let progress = crate::progress::Panel::new();
+    shared.register_progress(progress.clone());
 
     // ── status bar ──────────────────────────────────────────────────────────
     let bar = gtk::CenterBox::new();
@@ -165,7 +167,9 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
             // to this button on every screen, so a press on one screen is visible
             // to the others. See Shared::busy_for.
             let busy = shared.busy_for(&spec.id);
-            let fire = move || actions::dispatch(&action, &name, &reporter, &busy);
+            let progress = spec.progress.clone();
+            let fire =
+                move || actions::dispatch(&action, &name, &reporter, &busy, progress.as_ref());
 
             if let Some(spec_confirm) = &spec.confirm {
                 // Opening the card is all the press does; `fire` is handed to the
@@ -185,8 +189,26 @@ pub fn build(kiosk: &Kiosk, monitor: (f64, f64), shared: &crate::shared::Shared)
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&bar);
     column.append(&banner.revealer);
-    grid.set_vexpand(true);
+    // The progress cards sit under the tiles. The spacers above and below
+    // share a height, so the tiles stay centred as a card comes and goes; the
+    // cards share the grid's width, so they line up with the tiles whatever
+    // the column count.
+    let above = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let below = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    above.set_vexpand(true);
+    below.set_vexpand(true);
+    let same_height = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+    same_height.add_widget(&above);
+    same_height.add_widget(&below);
+    let same_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+    same_width.add_widget(&grid);
+    same_width.add_widget(&progress.widget);
+    progress.widget.set_halign(gtk::Align::Center);
+    progress.widget.set_valign(gtk::Align::Start);
+    below.append(&progress.widget);
+    column.append(&above);
     column.append(&grid);
+    column.append(&below);
 
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&column));

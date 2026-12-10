@@ -21,17 +21,34 @@ use gtk::prelude::*;
 use crate::actions::{Busy, Reporter};
 use crate::banner::Banner;
 use crate::confirm::Confirm;
+use crate::jobstatus::Update;
+use crate::progress::Panel;
 use crate::radial::Fan;
 use crate::settime::{Model, SetTime};
 use crate::shutdown::{MonitorHold, Restarting};
 
 /// A `Reporter` that says the same thing on every output.
 #[derive(Clone, Default)]
-pub struct Broadcast(Rc<RefCell<Vec<Banner>>>);
+pub struct Broadcast {
+    banners: Rc<RefCell<Vec<Banner>>>,
+    panels: Rc<RefCell<Vec<Panel>>>,
+    /// (job, its last update) for every job still running, so a screen plugged
+    /// in mid-job shows the bar the others already have.
+    running: Rc<RefCell<Vec<(String, Update)>>>,
+}
 
 impl Broadcast {
     fn push(&self, banner: Banner) {
-        self.0.borrow_mut().push(banner);
+        self.banners.borrow_mut().push(banner);
+    }
+
+    fn push_panel(&self, panel: Panel) {
+        // Cloned first, for the reason `info` clones.
+        let running = self.running.borrow().clone();
+        for (job, update) in &running {
+            panel.update(job, update);
+        }
+        self.panels.borrow_mut().push(panel);
     }
 }
 
@@ -39,15 +56,38 @@ impl Reporter for Broadcast {
     fn info(&self, message: &str) {
         // Collected first: a banner's timer callback can re-enter, and holding
         // the borrow across `info` would panic.
-        let banners: Vec<Banner> = self.0.borrow().clone();
+        let banners: Vec<Banner> = self.banners.borrow().clone();
         for b in &banners {
             b.info(message);
         }
     }
     fn error(&self, message: &str) {
-        let banners: Vec<Banner> = self.0.borrow().clone();
+        let banners: Vec<Banner> = self.banners.borrow().clone();
         for b in &banners {
             b.error(message);
+        }
+    }
+    fn progress(&self, job: &str, update: &Update) {
+        {
+            let mut running = self.running.borrow_mut();
+            running.retain(|(j, _)| j != job);
+            if update.is_running() {
+                running.push((job.to_owned(), update.clone()));
+            }
+        }
+        let panels: Vec<Panel> = self.panels.borrow().clone();
+        for p in &panels {
+            p.update(job, update);
+        }
+    }
+    fn job_closed(&self, job: &str) {
+        let banners: Vec<Banner> = self.banners.borrow().clone();
+        for b in &banners {
+            b.job_closed(job);
+        }
+        let panels: Vec<Panel> = self.panels.borrow().clone();
+        for p in &panels {
+            p.job_closed(job);
         }
     }
 }
@@ -106,6 +146,11 @@ impl Shared {
         self.reporter.push(banner);
     }
 
+    /// One output's progress cards; a job already running is shown at once.
+    pub fn register_progress(&self, panel: Panel) {
+        self.reporter.push_panel(panel);
+    }
+
     /// The one `Busy` flag for this button id, shared across every output.
     /// The first output to ask for an id creates it; every later call for the
     /// SAME id, on any output, gets back that same flag -- not a copy. Never
@@ -141,9 +186,13 @@ impl Shared {
     /// is GTK's cheapest liveness test.
     pub fn prune(&self) {
         self.reporter
-            .0
+            .banners
             .borrow_mut()
             .retain(|b| b.revealer.root().is_some());
+        self.reporter
+            .panels
+            .borrow_mut()
+            .retain(|p| p.widget.root().is_some());
         self.fans
             .borrow_mut()
             .retain(|(_, f)| f.widget.root().is_some());

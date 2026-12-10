@@ -56,6 +56,7 @@ binary, so every real button simply stays in the grid.
   "tile_image": "/nix/store/…/plan.png", // optional; see `tile_image` below
   "menu": "settings",                 // optional; see "Menus" below
   "confirm": { ... },                 // optional; see "Asking first" below
+  "progress": { ... },                // optional; see "Showing progress" below
   "action": { ... }
 }
 ```
@@ -110,6 +111,74 @@ Three things worth knowing, because none of them is visible in the JSON:
 
 `confirm` on a `menu` trigger, or on a button whose action did not resolve, is ignored with a
 warning — neither runs anything, so there would be nothing to confirm.
+
+### `progress` — showing progress
+
+A job that takes a while, or whose outcome matters, can show a progress bar: a card under the tiles
+with the button's label, a bar, a percentage, what the job is doing, and how it ended.
+
+```jsonc
+"progress": {
+  "host": "flatpak-vm",               // the VM running the job
+  "port": 9957,                       // its status socket
+  "job": "clear"                      // the name the job reports under: [a-z0-9-]+
+}
+```
+
+Absent — the default — there is no bar and the button behaves exactly as before.
+
+**The bar shows only what the job itself reports.** GIVC starts a job and returns nothing, so the
+kiosk asks the status socket in the job's VM (`modules/services/action-status` in ghaf-sfo-laptop)
+four times a second for the first five seconds, then once a second. One request, one reply:
+
+```
+→ clear
+← 8f3a… running 60 Removing mission files (96 of 160)
+```
+
+The reply is `none` before the job's first run, otherwise
+`<run> <running|done|failed|cancelled> <percent|-> <text>`; an outcome becomes `done-closed`,
+`failed-closed` or `cancelled-closed` once the job itself is over. `<run>` is new for every run: the
+kiosk reads it once _before_ starting the job, so the previous run's `done` is never taken for this
+one's.
+
+The job is still **started through GIVC, exactly as without `progress`** — the socket is read-only
+and can start nothing. What changes is who says how it ended:
+
+| The bar says  | When                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------ |
+| a percentage  | the job reported one; it pulses while the job has none to give                             |
+| **Done**      | the job reported `done`; its text is shown, then the card folds away                       |
+| **Failed**    | the job reported `failed`, or GIVC could not start it; the error banner says so too        |
+| **Cancelled** | the job reported `cancelled`: the operator backed out of a question, or left it unanswered |
+| **Unknown**   | the job never reported, the socket went away, or it ran past 15 minutes                    |
+
+**Unknown is deliberate.** When the kiosk cannot learn the outcome it says so, rather than guess
+either way. And if the socket cannot be reached _before_ the start, the job is started anyway: the
+bar is the extra, never a condition.
+
+Like a banner or a confirmation, the card appears on every output, and a screen plugged in mid-job
+shows it at once. While a followed job runs, a second press of its button is ignored. With
+`await_completion` as well, the button stays busy past the job's last word until the job is over, or
+that can no longer be learned (the registry cannot be asked, or fifteen minutes pass): a job that
+ends with a dialog in its own VM is not over until that is dismissed.
+
+A failure is on show twice, on the card and on the error banner, for fifteen seconds. Once an
+awaited job says it is over both fold away, though never before the failure has been shown for five
+seconds: the operator has pressed OK on the job's own dialog, or it had none and five seconds is
+what they get to read it. A job that is not awaited keeps the fifteen.
+
+The job says it is over itself, by reporting its outcome as `-closed`, and the kiosk hears that in
+about a second. Only this run's counts: the previous run's `-closed` is still on the line when a
+start fails. The GIVC registry is only the fallback, for a job killed before it could say so:
+GIVC looks at a job every five seconds, which is too slow to wait on after the operator has pressed
+OK. There a job that exited non-zero stays listed, as `PoweredOff`; that status is read as ended.
+
+`progress` is honoured on a `givc-app` or `givc-service` job only. On a `single_instance` launcher,
+an `exec` or anything that runs nothing it is ignored with a warning, as is one with no host, no
+port, or a job name outside `[a-z0-9-]+`. With `progress`, `await_completion` no longer decides what
+is _said_ — the job's own last word does, and no "finished" banner follows. It only keeps the
+button busy until the job is gone.
 
 ## Menus
 

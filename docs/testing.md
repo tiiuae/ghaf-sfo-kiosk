@@ -32,6 +32,27 @@ silent rather than loud.
 - a `menu` naming nothing puts its button back in the grid rather than losing it, and menus do not
   nest.
 
+`src/jobstatus.rs` and `src/actions.rs` — the progress bar, which must never claim what it was not
+told:
+
+- the status line parses, and anything else is refused rather than guessed at;
+- the previous run's `done` is not taken for this run's — the bar would otherwise turn green the
+  instant Clear is pressed a second time;
+- a job that never reports, a socket that goes away and a job that outlives the limit all end in
+  **Unknown**, never in Done;
+- when `givc-cli` fails because the job did, the job's own reason is the one shown;
+- a job is still started when its status socket cannot be reached;
+- a job the operator backed out of ends as **Cancelled**, neither Done nor Failed;
+- an awaited job stays busy past its last word until it has left the GIVC registry, and says
+  nothing more on the banner when it does;
+- it is released when the job itself reports `-closed`, without the registry, and its failure may
+  then fold; the previous run's `-closed` releases nothing;
+- the arithmetic of the five-second minimum for a failure, and telling a job's own failure text
+  from another's (`src/banner.rs`); the timers themselves are only checked on a device;
+- a job the registry lists as `PoweredOff` has ended;
+- end to end against a local socket: a press shows exactly what the job reported, in order, and the
+  button unlocks on every ending.
+
 `src/radial.rs` — the arc arithmetic, which has no GTK in it for exactly this reason:
 
 - every member's box stays inside the fan, for 0–6 members, on four output
@@ -61,6 +82,17 @@ COSMIC_BACKEND=winit cosmic-comp ./result/bin/ghaf-sfo-kiosk --config examples/s
 surface maps at `BOTTOM` and anchors to the whole output; that GTK renders with no GSK or Vulkan
 complaint; that the process is stable. Click around and you also cover focus-on-click, the button
 grid, the banner, and that Super+Q does nothing.
+
+The progress bar has its own bench run, since `givc-cli` and the status socket exist only on a
+device. It swaps Clear's job and socket for harmless stand-ins and leaves the kiosk's side real:
+
+```bash
+nix develop --command examples/progress-demo/run.sh
+```
+
+Transfer → Clear → Yes: a card appears under the tiles, counts up and turns green. `DEMO_FAIL=1`
+ends it red with the job's reason; `DEMO_SILENT=1` starts a job that never reports, which ends in
+**Unknown** after 20 seconds.
 
 The corner menu is worth walking by steps rather than by impression, because two of these fail in
 ways that look like nothing at all:

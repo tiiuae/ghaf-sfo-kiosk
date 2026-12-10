@@ -100,6 +100,19 @@ pub struct Confirm {
     pub cancel_label: String,
 }
 
+/// Where a job reports how far it is: the status socket of the VM running it.
+/// See jobstatus.rs.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ProgressSource {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    /// The name the job reports under. Sent on the wire as a line of its own.
+    #[serde(default)]
+    pub job: String,
+}
+
 fn default_confirm_message() -> String {
     "Are you sure?".to_owned()
 }
@@ -152,6 +165,10 @@ pub struct Button {
     /// `RawAction` would make "confirm a menu trigger" expressible.
     #[serde(default)]
     pub confirm: Option<Confirm>,
+    /// Show a progress bar while this button's action runs. On the button for
+    /// the reason `confirm` is: it is about the press, not what it runs.
+    #[serde(default)]
+    pub progress: Option<ProgressSource>,
     #[serde(default)]
     pub action: RawAction,
 }
@@ -534,6 +551,9 @@ pub struct ResolvedButton {
     /// None means act on the press. Dropped at load for an action that runs
     /// nothing, so a Some here always has something to confirm.
     pub confirm: Option<Confirm>,
+    /// Validated at load, and present only on a GIVC job -- so a Some here
+    /// always has a socket to ask and a job that can answer.
+    pub progress: Option<ProgressSource>,
     pub action: Action,
 }
 
@@ -647,6 +667,7 @@ pub fn load(path: &Path) -> Result<Kiosk> {
                     icon_color,
                     tile_image,
                     confirm,
+                    progress: usable_progress(b, &action),
                     action,
                 },
             )
@@ -673,6 +694,41 @@ pub fn load(path: &Path) -> Result<Kiosk> {
         buttons,
         menus,
     })
+}
+
+/// `b.progress` if there is something to ask and a job that will answer, else
+/// None with a warning. Dropped like a bad colour: the button still acts, it
+/// only shows no bar.
+fn usable_progress(b: &Button, action: &Action) -> Option<ProgressSource> {
+    let source = b.progress.as_ref()?;
+    let refusal = match action {
+        // A singleton's child is a window, which ends when the operator says.
+        Action::Givc {
+            single_instance: Some(_),
+            ..
+        } => Some("a single_instance button opens a window, not a job"),
+        Action::Givc { .. } => None,
+        _ => Some("only a GIVC job reports progress"),
+    }
+    .or_else(|| {
+        let job_ok = !source.job.is_empty()
+            && source
+                .job
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+        if source.host.trim().is_empty() || source.port == 0 {
+            Some("it needs a \"host\" and a \"port\"")
+        } else if !job_ok {
+            Some("\"job\" must be lowercase letters, digits and hyphens")
+        } else {
+            None
+        }
+    });
+    if let Some(why) = refusal {
+        log::warn!("button {:?}: ignoring \"progress\", {why}", b.id);
+        return None;
+    }
+    Some(source.clone())
 }
 
 /// `b.tile_image` if it can be painted, else None with a warning. Dropped like a
@@ -846,6 +902,43 @@ mod tests {
             .map(|b| b.id.as_str())
             .collect();
         assert_eq!(asks, ["clear"], "only Clear asks before it acts");
+
+        // Every operator job shows its progress, under the name its script
+        // reports with in ghaf-sfo-laptop.
+        let followed: Vec<(&str, &str)> = k
+            .buttons
+            .iter()
+            .chain(members())
+            .filter_map(|b| Some((b.id.as_str(), b.progress.as_ref()?.job.as_str())))
+            .collect();
+        assert_eq!(
+            followed,
+            [
+                ("update", "update-apps"),
+                ("export", "export-logs"),
+                ("export-missions", "export-missions"),
+                ("import-missions", "import-missions"),
+                ("clear", "clear"),
+            ]
+        );
+        // The four that end with a dialog in their VM are awaited as well,
+        // which is what keeps the button busy until it is dismissed.
+        let awaited = k
+            .buttons
+            .iter()
+            .chain(members())
+            .filter(|b| b.progress.is_some())
+            .filter(|b| {
+                matches!(
+                    b.action,
+                    Action::Givc {
+                        await_job: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(awaited, 4);
     }
 
     /// A trigger runs nothing; it is a place to put buttons.
@@ -1185,6 +1278,70 @@ mod tests {
         assert_eq!(c.cancel_label, "Cancel");
     }
 
+    const CLEAR_JOB: &str = r#""action":{"kind":"givc-service","vm":"flatpak-vm",
+        "app":"sfo-clear.service","givc_cli":["givc-cli"]}"#;
+
+    fn progress_of(button_fields: &str) -> Option<ProgressSource> {
+        let k = parse(&format!(
+            r#"{{"version":1,"buttons":[{{"id":"clear","label":"Clear",{button_fields}}}]}}"#
+        ))
+        .unwrap();
+        k.buttons[0].progress.clone()
+    }
+
+    #[test]
+    fn a_givc_job_can_show_its_progress() {
+        let source = progress_of(&format!(
+            r#""progress":{{"host":"flatpak-vm","port":9957,"job":"clear"}},{CLEAR_JOB}"#
+        ))
+        .expect("progress parsed");
+        assert_eq!(
+            source,
+            ProgressSource {
+                host: "flatpak-vm".to_owned(),
+                port: 9957,
+                job: "clear".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_button_without_progress_shows_no_bar() {
+        assert!(progress_of(CLEAR_JOB).is_none());
+    }
+
+    /// Each of these would be a bar that waits and then says "did not report".
+    #[test]
+    fn a_progress_that_cannot_be_asked_is_dropped() {
+        for bad in [
+            r#"{"port":9957,"job":"clear"}"#,
+            r#"{"host":"flatpak-vm","job":"clear"}"#,
+            r#"{"host":"flatpak-vm","port":9957}"#,
+            r#"{"host":"flatpak-vm","port":9957,"job":"clear\nupdate"}"#,
+            r#"{"host":"flatpak-vm","port":9957,"job":"Clear All"}"#,
+        ] {
+            assert!(
+                progress_of(&format!(r#""progress":{bad},{CLEAR_JOB}"#)).is_none(),
+                "{bad} must be dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_givc_job_reports_progress() {
+        let source = r#""progress":{"host":"flatpak-vm","port":9957,"job":"clear"}"#;
+        for action in [
+            r#""action":{"kind":"exec","argv":["/bin/true"]}"#,
+            r#""action":{"kind":"givc-app","vm":"flatpak-vm","app":"barq",
+                "givc_cli":["givc-cli"],"single_instance":true,"window_app_id":"Barq"}"#,
+        ] {
+            assert!(
+                progress_of(&format!("{source},{action}")).is_none(),
+                "{action} must not carry a progress bar"
+            );
+        }
+    }
+
     #[test]
     fn a_button_without_confirm_still_acts_immediately() {
         // Guards against a default that quietly turns confirmation on for
@@ -1387,10 +1544,8 @@ mod tests {
 
     /// The awaited name is the unit, not an application id.
     ///
-    /// Unusable against givc as it stands: a service stays in the registry
-    /// whether running or not, so `still_running` never goes false. The nix
-    /// module refuses the combination; this covers the code path for when givc
-    /// can express it.
+    /// The nix module refuses the combination: a service stays in the
+    /// registry whether running or not. This covers the code path only.
     #[test]
     fn a_service_can_be_awaited_by_its_unit_name() {
         let k = parse(

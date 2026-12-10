@@ -149,6 +149,47 @@ window.kiosk-root {
 .kiosk-banner-info label { background-color: #1b3048; }
 .kiosk-banner-error label { background-color: #4a1f26; color: #ffd9dd; }
 
+/* ── the progress cards ──────────────────────────────────────────────────── */
+/*
+ * ui.rs gives this box the grid's width, so the side padding is what lines a
+ * card up with the tiles: .kiosk-grid's 40px plus a flowboxchild's own 3px.
+ */
+.kiosk-progress { padding: 0 43px; }
+.kiosk-progress-card {
+    padding: 18px 24px 20px 24px;
+    margin-bottom: 12px;
+    border-radius: 18px;
+    background-color: #1d2530;
+    border: 1px solid #2b3542;
+}
+.kiosk-progress-title { font-size: 20px; font-weight: bold; color: #f2f6fa; }
+.kiosk-progress-state { font-size: 20px; font-weight: bold; color: #6ea8ff; }
+.kiosk-progress-detail { font-size: 16px; color: #c2ccd8; }
+.kiosk-progress-card progressbar trough {
+    min-height: 16px;
+    border-radius: 8px;
+    border: none;
+    background-color: #10141a;
+    background-image: none;
+}
+/* min-width: GTK measures a pulsing bar's block negative without it. */
+.kiosk-progress-card progressbar progress {
+    min-width: 16px;
+    min-height: 16px;
+    border-radius: 8px;
+    border: none;
+    background-color: #6ea8ff;
+    background-image: none;
+}
+.kiosk-progress-done progressbar progress { background-color: #3fb27f; }
+.kiosk-progress-done .kiosk-progress-state { color: #3fb27f; }
+/* The error banner's palette, as .kiosk-confirm-yes uses it. */
+.kiosk-progress-failed progressbar progress { background-color: #c8414f; }
+.kiosk-progress-failed .kiosk-progress-state,
+.kiosk-progress-failed .kiosk-progress-detail { color: #ffd9dd; }
+.kiosk-progress-cancelled .kiosk-progress-state { color: #c2ccd8; }
+.kiosk-progress-unknown .kiosk-progress-state { color: #e0b252; }
+
 /* ── the confirmation ────────────────────────────────────────────────────── */
 /*
  * Reuses .kiosk-scrim, as a SECOND instance of it rather than a shared one:

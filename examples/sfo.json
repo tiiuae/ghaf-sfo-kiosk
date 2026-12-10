@@ -94,6 +94,11 @@
       "icon": "software-update-available-symbolic",
       "description": "Install newer applications from the SSD",
       "menu": "settings",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "update-apps"
+      },
       "action": {
         "kind": "givc-app",
         "vm": "flatpak-vm",
@@ -134,6 +139,11 @@
       "icon": "document-save-symbolic",
       "description": "Copy telemetry logs to the mission medium",
       "menu": "transfer",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "export-logs"
+      },
       "action": {
         "kind": "givc-app",
         "vm": "flatpak-vm",
@@ -152,6 +162,11 @@
       "icon": "document-send-symbolic",
       "description": "Copy mission plans to the mission medium",
       "menu": "transfer",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "export-missions"
+      },
       "action": {
         "kind": "givc-app",
         "vm": "flatpak-vm",
@@ -170,6 +185,11 @@
       "icon": "folder-open-symbolic",
       "description": "Copy mission plans from the mission medium",
       "menu": "transfer",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "import-missions"
+      },
       "action": {
         "kind": "givc-app",
         "vm": "flatpak-vm",
@@ -191,6 +211,11 @@
       "confirm": {
         "message": "Delete all mission working files?",
         "detail": "Plans, telemetry logs and the Mission Planner autosave will be permanently removed."
+      },
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "clear"
       },
       "action": {
         "kind": "givc-service",

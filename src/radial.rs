@@ -329,7 +329,9 @@ where
             // Per member id, not per output: shared.busy_for gives the SAME flag
             // to this menu item on every screen. See Shared::busy_for.
             let busy = shared.busy_for(&item.id);
-            let fire = move || actions::dispatch(&action, &name, &reporter, &busy);
+            let progress = item.progress.clone();
+            let fire =
+                move || actions::dispatch(&action, &name, &reporter, &busy, progress.as_ref());
 
             if let Some(spec_confirm) = &item.confirm {
                 let card = crate::confirm::build(spec_confirm, &item.label, fire);
