@@ -108,9 +108,8 @@ pub fn build<F: Fn() + 'static>(spec: &config::Confirm, label: &str, on_yes: F) 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.add_css_class("kiosk-confirm-card");
     card.set_halign(gtk::Align::Center);
-    // Bottom, not centre: ui.rs centres the grid vertically, so the bottom band
-    // is the one region that never holds a tile. A second tap at the button's
-    // own coordinates therefore lands on the dimming, which cancels.
+    // Bottom, not centre: clear of the centred grid and of the top of an arc, so
+    // a second tap at the button's own coordinates lands on the dimming.
     card.set_valign(gtk::Align::End);
 
     let heading = gtk::Label::new(Some(&spec.message));
