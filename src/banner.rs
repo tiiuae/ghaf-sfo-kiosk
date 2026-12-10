@@ -3,9 +3,10 @@
 //
 // The one place the kiosk talks back to the operator.
 //
-// An in-window revealer, not a dialog: NEVER call .present() on anything but the
-// layer-shell window, or it becomes an xdg_toplevel floating above the kiosk and
-// listed in alt-tab. Same reason there is no libadwaita.
+// A revealer of our own, not a dialog: NEVER call .present() on anything but
+// the layer-shell windows of surface.rs, or it becomes an xdg_toplevel listed
+// in alt-tab. Same reason there is no libadwaita. It lives on the floating
+// surface, so it shows over whatever application is open.
 //
 // Its own module so the grid and the radial menu can both report through it.
 

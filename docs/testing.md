@@ -94,6 +94,27 @@ Transfer → Clear → Yes: a card appears under the tiles, counts up and turns 
 ends it red with the job's reason; `DEMO_SILENT=1` starts a job that never reports, which ends in
 **Unknown** after 20 seconds.
 
+The nested compositor runs the kiosk as its only client, so this cannot show anything over an
+application. That needs a device, with an application open over the tiles and part of a corner
+menu's arc, but not over the corner button:
+
+A kiosk the compositor disconnects is restarted within seconds and looks like a blink. So as the
+kiosk's own user in gui-vm, note `systemctl --user show sfo-kiosk -p NRestarts` first and again at
+the end. It must not have moved, and that user's journal must have no
+`Lost connection to Wayland compositor`.
+
+1. Open the menu. Every member is in front of the application, and the whole screen is dimmed.
+2. Tap the application beside the menu. The menu closes and the application does not react.
+3. Open it again and press a member the application covered. Its action runs.
+4. Press a member that asks first (Clear). The question is in front of the application; a tap
+   beside it cancels and the application does not react.
+5. Run a job. The card and the banner are in front of the application, which still takes touches,
+   on the card too. Afterwards nothing is left on it. Repeat with a second job.
+6. Close a menu with nothing else showing, then tap the application: it reacts.
+7. With a keyboard: open a menu with a click of the touchpad, not a touch, and press Escape. The
+   menu closes. Click the application and type: it takes the keys, also while a banner or a card
+   is up. The exit chord works while a menu is open.
+
 The corner menu is worth walking by steps rather than by impression, because two of these fail in
 ways that look like nothing at all:
 

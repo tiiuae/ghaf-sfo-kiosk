@@ -10,10 +10,13 @@
 // ICON_DIAMETER.
 
 pub const CSS: &str = "
-window.kiosk-root {
-    background-color: #10141a;
-    color: #e8ecf1;
-}
+/* Both surfaces: what is on the floating one inherits from its own window. */
+window.kiosk-root, window.kiosk-floating { color: #e8ecf1; }
+window.kiosk-root { background-color: #10141a; }
+/* Transparent wherever it shows nothing: the applications are underneath. */
+window.kiosk-floating { background: none; }
+/* Faint, but not clear: GTK drops a fully transparent colour. See floating.rs. */
+.kiosk-floating-pixel { background-color: rgba(0, 0, 0, 0.01); }
 .kiosk-statusbar {
     padding: 10px 20px;
     background-color: #161b23;
@@ -75,9 +78,8 @@ window.kiosk-root {
 
 /* ── the radial menu ─────────────────────────────────────────────────────── */
 /*
- * The scrim stays mapped and fades by opacity, so the transition is CSS rather
- * than another tick callback. can_target(false) while closed stops an invisible
- * sheet eating every click on the grid.
+ * The scrim fades by opacity, so the transition is CSS rather than another
+ * tick callback. Invisible is not untouchable: can_target(false) while closed.
  */
 .kiosk-scrim {
     background-color: rgba(6, 9, 13, 0.66);
@@ -151,7 +153,7 @@ window.kiosk-root {
 
 /* ── the progress cards ──────────────────────────────────────────────────── */
 /*
- * ui.rs gives this box the grid's width, so the side padding is what lines a
+ * floating.rs gives this box the grid's width, so the side padding is what lines a
  * card up with the tiles: .kiosk-grid's 40px plus a flowboxchild's own 3px.
  */
 .kiosk-progress { padding: 0 43px; }

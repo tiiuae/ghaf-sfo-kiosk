@@ -3,9 +3,11 @@
 
 //! The progress bar: one card per running job, under the tiles.
 //!
-//! In the column, not the overlay: it never covers a tile, and the kiosk stays
-//! usable while a long job runs. What it shows comes from jobstatus.rs; this
-//! module only draws.
+//! On the floating surface, so a card shows over whatever application is
+//! open; floating.rs places it. Under the tiles, so it covers none of them,
+//! and it takes no touch: the kiosk and the application stay usable while a
+//! long job runs. What it shows comes from jobstatus.rs; this module only
+//! draws.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

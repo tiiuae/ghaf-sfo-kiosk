@@ -101,7 +101,8 @@ Three things worth knowing, because none of them is visible in the JSON:
   as one, the way a menu already does. Confirming on either screen runs the action exactly once.
 - **Dismissal only ever cancels.** The cancel button, a tap on the dimmed area, and Escape all
   cancel; nothing but the confirm button acts. A stray tap is therefore always the safe outcome.
-  (Escape is a convenience — a layer-shell surface has no keyboard focus until it is clicked.)
+  The card shows over whatever application is open and dims it; while it is up it has every
+  touch.
 - **The confirm button is dead for the first 600 ms**, and visibly dimmed while it is. A double tap
   is roughly 250–500 ms, so a second contact from the same gesture cannot reach it. The card also
   sits at the bottom of the surface, where the grid never puts a tile and SFO's one confirming
@@ -115,7 +116,9 @@ warning — neither runs anything, so there would be nothing to confirm.
 ### `progress` — showing progress
 
 A job that takes a while, or whose outcome matters, can show a progress bar: a card under the tiles
-with the button's label, a bar, a percentage, what the job is doing, and how it ended.
+with the button's label, a bar, a percentage, what the job is doing, and how it ended. The card and
+the banner show over whatever application is open, and are not in its way: a touch on either goes
+to what is under it.
 
 ```jsonc
 "progress": {
@@ -197,6 +200,9 @@ arc bounded by the left and bottom edges. Everything else stays in the grid.
 **A flat field, not a `children` list on the trigger.** `ghaf-sfo-laptop`'s
 `checks.kiosk-buttons-name-real-apps` walks the button array flat; nesting would drop every member of
 a menu out of the one check that proves a GIVC button names something real.
+
+An open menu shows over whatever application is open, so every member can be reached. The trigger
+does not: it is part of the desktop, and an application over a corner hides that corner's menu.
 
 Members occupy the arc in array order, nearest the corner first. How large the fan is depends on the
 output and on how many members there are — a projector gets a smaller one, and a crowded arc grows

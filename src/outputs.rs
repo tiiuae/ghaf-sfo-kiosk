@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // One full kiosk per output -- a "primary only" kiosk would leave a second
-// screen showing bare wallpaper, the state the kiosk exists to prevent.
+// screen showing bare wallpaper, the state the kiosk exists to prevent. Each
+// output gets the two surfaces of surface.rs.
 //
 // Reconciled against gdk's monitor list rather than the compositor's `closed`
 // event: gtk4-layer-shell defaults `respect_close` to false, so GTK swallows it.
@@ -12,6 +13,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::config::Kiosk;
+
+/// One output and its surfaces.
+struct Screen {
+    monitor: gtk::gdk::Monitor,
+    desktop: gtk::ApplicationWindow,
+    floating: gtk::ApplicationWindow,
+}
 
 /// Create surfaces for the current outputs and keep them in step with hotplug.
 pub fn manage(app: &gtk::Application, kiosk: Rc<Kiosk>) {
@@ -30,19 +38,18 @@ pub fn manage(app: &gtk::Application, kiosk: Rc<Kiosk>) {
 
     // Keyed by the monitor object itself: gdk::Monitor has no id that survives a
     // replug, but object identity is exactly what the ListModel hands us.
-    let windows: Rc<RefCell<Vec<(gtk::gdk::Monitor, gtk::ApplicationWindow)>>> =
-        Rc::new(RefCell::new(Vec::new()));
+    let screens: Rc<RefCell<Vec<Screen>>> = Rc::new(RefCell::new(Vec::new()));
 
     let monitors = display.monitors();
-    reconcile(app, &kiosk, &monitors, &windows, &shared);
+    reconcile(app, &kiosk, &monitors, &screens, &shared);
 
     let app2 = app.clone();
-    let windows2 = windows.clone();
+    let screens2 = screens.clone();
     let kiosk2 = kiosk.clone();
     let shared2 = shared.clone();
     monitors.connect_items_changed(move |model, _pos, _removed, _added| {
         log::info!("output set changed; reconciling kiosk surfaces");
-        reconcile(&app2, &kiosk2, model, &windows2, &shared2);
+        reconcile(&app2, &kiosk2, model, &screens2, &shared2);
     });
 }
 
@@ -50,7 +57,7 @@ fn reconcile(
     app: &gtk::Application,
     kiosk: &Rc<Kiosk>,
     model: &gtk::gio::ListModel,
-    windows: &Rc<RefCell<Vec<(gtk::gdk::Monitor, gtk::ApplicationWindow)>>>,
+    screens: &Rc<RefCell<Vec<Screen>>>,
     shared: &crate::shared::Shared,
 ) {
     let mut live: Vec<gtk::gdk::Monitor> = Vec::new();
@@ -60,14 +67,15 @@ fn reconcile(
         }
     }
 
-    let mut held = windows.borrow_mut();
+    let mut held = screens.borrow_mut();
 
     // Drop surfaces whose output is gone.
-    held.retain(|(monitor, window)| {
-        let still_there = live.iter().any(|m| m == monitor) && monitor.is_valid();
+    held.retain(|screen| {
+        let still_there = live.contains(&screen.monitor) && screen.monitor.is_valid();
         if !still_there {
-            log::info!("output removed; destroying its kiosk surface");
-            window.destroy();
+            log::info!("output removed; destroying its kiosk surfaces");
+            screen.desktop.destroy();
+            screen.floating.destroy();
         }
         still_there
     });
@@ -78,11 +86,11 @@ fn reconcile(
 
     // Add surfaces for new outputs.
     for monitor in live {
-        if held.iter().any(|(m, _)| *m == monitor) {
+        if held.iter().any(|screen| screen.monitor == monitor) {
             continue;
         }
         log::info!(
-            "output added ({}); creating a kiosk surface",
+            "output added ({}); creating its kiosk surfaces",
             monitor.connector().unwrap_or_else(|| "unknown".into())
         );
         // The output's size, not the surface's -- the surface is not allocated
@@ -93,9 +101,16 @@ fn reconcile(
             (f64::from(size.width()), f64::from(size.height())),
             shared,
         );
-        let window = crate::surface::build(app, &monitor, &content);
-        window.present();
-        held.push((monitor, window));
+        let desktop = crate::surface::build(app, &monitor, &content.kiosk);
+        let floating = crate::surface::build_floating(app, &monitor, &content.floating);
+        desktop.present();
+        floating.present();
+        content.touches.attach(&floating);
+        held.push(Screen {
+            monitor,
+            desktop,
+            floating,
+        });
     }
 
     if held.is_empty() {

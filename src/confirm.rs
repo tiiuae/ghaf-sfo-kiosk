@@ -4,9 +4,9 @@
 //! Ask before acting.
 //!
 //! An in-window overlay, not a dialog, for the reason ui.rs gives: any other
-//! `gtk::Window` becomes an xdg_toplevel floating above the kiosk and listed in
-//! alt-tab. So this is a widget in the same `gtk::Overlay` as the grid and the
-//! fans, stacked above both.
+//! `gtk::Window` becomes an xdg_toplevel listed in alt-tab. So this is a
+//! widget in the same `gtk::Overlay` as the fans, stacked above them, on the
+//! floating surface: the question shows over whatever application is open.
 //!
 //! Shaped deliberately like `radial::Fan`: a widget plus one never-drawn
 //! `gtk::ToggleButton` that carries open/closed. Routing all state through a
@@ -32,7 +32,7 @@ const ARM_MS: u32 = 600;
 
 #[derive(Clone)]
 pub struct Confirm {
-    /// Add this to the overlay ABOVE every fan.
+    /// Add this to the floating surface ABOVE every fan. Visible while open.
     pub widget: gtk::Overlay,
     /// Open/closed and nothing else. Never in the widget tree, never drawn: it
     /// is a state cell that happens to emit `toggled`, which is what lets a
@@ -157,7 +157,6 @@ pub fn build<F: Fn() + 'static>(spec: &config::Confirm, label: &str, on_yes: F) 
         let sheet = sheet.clone();
         let dim = dim.clone();
         let yes = yes.clone();
-        let cancel = cancel.clone();
         let generation = generation.clone();
         move |t| {
             let opening = t.is_active();
@@ -182,15 +181,6 @@ pub fn build<F: Fn() + 'static>(spec: &config::Confirm, label: &str, on_yes: F) 
                         }
                     },
                 );
-
-                // On an idle: the card has had no layout pass yet, and
-                // grab_focus on a not-yet-mappable widget fails silently.
-                let cancel = cancel.clone();
-                glib::idle_add_local_once(move || {
-                    if cancel.is_visible() {
-                        cancel.grab_focus();
-                    }
-                });
             } else {
                 dim.remove_css_class("kiosk-scrim-open");
                 dim.set_can_target(false);

@@ -195,7 +195,7 @@ impl Shared {
             .retain(|p| p.widget.root().is_some());
         self.fans
             .borrow_mut()
-            .retain(|(_, f)| f.widget.root().is_some());
+            .retain(|(_, f)| f.trigger.root().is_some());
         // Unlike `busy`, a confirm holds a widget -- so it is pruned, for the
         // reason busy is not.
         self.confirms
@@ -303,8 +303,27 @@ impl Shared {
 
     /// Raise the restart screen on every output. Cloned out of the cell first,
     /// matching `Broadcast::info`: a `show` must not run while the borrow is held.
+    ///
+    /// Menus and questions are closed first: they are on the floating surface,
+    /// above the screen that is meant to cover them.
     pub fn show_restarting(&self) {
         self.restart_pending.set(true);
+        let fans: Vec<Fan> = self.fans.borrow().iter().map(|(_, f)| f.clone()).collect();
+        fans.iter().for_each(Fan::close);
+        let confirms: Vec<Confirm> = self
+            .confirms
+            .borrow()
+            .iter()
+            .map(|(_, c)| c.clone())
+            .collect();
+        confirms.iter().for_each(Confirm::close);
+        let settimes: Vec<SetTime> = self
+            .settimes
+            .borrow()
+            .iter()
+            .map(|(_, s)| s.clone())
+            .collect();
+        settimes.iter().for_each(SetTime::close);
         let all: Vec<Restarting> = self.restarting.borrow().clone();
         for r in &all {
             r.show();

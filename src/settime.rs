@@ -224,7 +224,8 @@ impl Model {
 
 #[derive(Clone)]
 pub struct SetTime {
-    /// Add this to the overlay ABOVE every confirm card.
+    /// Add this to the floating surface ABOVE every confirm card. Visible
+    /// while open.
     pub widget: gtk::Overlay,
     /// Open/closed, never drawn -- the state cell shared.rs drives.
     state: gtk::ToggleButton,

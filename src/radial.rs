@@ -7,6 +7,11 @@
 // `Geometry` is GTK-free f64 arithmetic, so "every box on screen" and "no two
 // boxes overlapping" are unit tests rather than an impression of one laptop.
 //
+// Two widgets on two surfaces. The trigger is part of the desktop, so it is
+// on the kiosk surface and an application over the corner hides it. The
+// members go on the floating surface: a menu the operator has opened must be
+// complete, whatever is open beside the corner.
+//
 // Animated by moving gtk::Fixed children from a tick callback. Not GSK
 // transforms or a custom LayoutManager: both need glib subclassing.
 
@@ -99,6 +104,23 @@ impl Geometry {
         }
     }
 
+    /// The trigger's margins from its corner, in whole pixels: (from the
+    /// side edge, from the bottom edge). What places the trigger on the kiosk
+    /// surface under the point the members fan out from on the floating one.
+    pub fn trigger_margins(&self, right: bool) -> (i32, i32) {
+        // The arc's box is whole pixels and sits flush in the corner, so its
+        // far edges are what the members are measured from.
+        let (width, height) = (self.width.ceil(), self.height.ceil());
+        let half = TRIGGER_DIAMETER / 2.0;
+        let side = if right {
+            width - self.trigger.0
+        } else {
+            self.trigger.0
+        };
+        let bottom = height - self.trigger.1;
+        ((side - half).round() as i32, (bottom - half).round() as i32)
+    }
+
     /// A fan for the bottom-right corner: the trigger hugs the right edge and
     /// the arc opens up and to the left.
     pub fn bottom_right(members: usize, monitor: (f64, f64)) -> Self {
@@ -178,9 +200,11 @@ fn takes_taps(opening: bool, p: f64) -> bool {
 
 #[derive(Clone)]
 pub struct Fan {
-    /// Add this to the overlay ABOVE the scrim.
-    pub widget: gtk::Fixed,
-    trigger: gtk::ToggleButton,
+    /// The corner button. Add it to the kiosk surface.
+    pub trigger: gtk::ToggleButton,
+    /// The members. Add it to the floating surface, ABOVE the scrim. Visible
+    /// only from the menu opening until it has folded shut.
+    pub arc: gtk::Fixed,
 }
 
 impl Fan {
@@ -222,7 +246,7 @@ pub fn build<R>(
     banner: &R,
     scrim: &gtk::Widget,
     shared: &crate::shared::Shared,
-    // Out-param, not a field on `Fan`: every card must be added to the overlay
+    // Out-param, not a field on `Fan`: every card must be added to its overlay
     // after ALL fans, and only ui::build knows when that is. Adding them here
     // would put a later fan above an earlier member's card.
     pending: &mut crate::ui::PendingCards,
@@ -246,15 +270,18 @@ where
         monitor.1
     );
 
-    let fixed = gtk::Fixed::new();
-    fixed.add_css_class("kiosk-radial");
-    fixed.set_halign(if right {
+    let corner = if right {
         gtk::Align::End
     } else {
         gtk::Align::Start
-    });
+    };
+
+    let fixed = gtk::Fixed::new();
+    fixed.add_css_class("kiosk-radial");
+    fixed.set_halign(corner);
     fixed.set_valign(gtk::Align::End);
     fixed.set_size_request(geom.width.ceil() as i32, geom.height.ceil() as i32);
+    fixed.set_visible(false);
 
     // ToggleButton for open/closed state and `:checked` styling. The cog does
     // NOT become an X when open: an X here reads as "close the menu", and a
@@ -270,11 +297,35 @@ where
     } else {
         trigger.set_label(&menu.trigger.label);
     }
-    fixed.put(
-        &trigger,
-        geom.trigger.0 - TRIGGER_DIAMETER / 2.0,
-        geom.trigger.1 - TRIGGER_DIAMETER / 2.0,
-    );
+    // Both surfaces cover the output, so the same corner and the same inset
+    // put the trigger under the point the members leave from.
+    let (side, bottom) = geom.trigger_margins(right);
+    trigger.set_halign(corner);
+    trigger.set_valign(gtk::Align::End);
+    trigger.set_margin_bottom(bottom);
+    if right {
+        trigger.set_margin_end(side);
+    } else {
+        trigger.set_margin_start(side);
+    }
+
+    // The arc's box is above the scrim and takes every tap inside it, the
+    // trigger's place included. One that lands on no member closes the menu,
+    // as one on the scrim does: a second tap on the trigger is one of these.
+    {
+        // Weak: the trigger's own handler holds the arc.
+        let trigger = trigger.downgrade();
+        let click = gtk::GestureClick::new();
+        click.connect_pressed(move |gesture, _, x, y| {
+            let (Some(arc), Some(trigger)) = (gesture.widget(), trigger.upgrade()) else {
+                return;
+            };
+            if arc.pick(x, y, gtk::PickFlags::DEFAULT).as_ref() == Some(&arc) {
+                trigger.set_active(false);
+            }
+        });
+        fixed.add_controller(click);
+    }
 
     // Box position from a circle centre; the circle is at the top of the box.
     let box_at = |c: (f64, f64)| (c.0 - ITEM_W / 2.0, c.1 - ICON_DIAMETER / 2.0);
@@ -374,12 +425,14 @@ where
             let mine = generation.get().wrapping_add(1);
             generation.set(mine);
 
-            // Now, not on the first tick: a tap can land in between. Keys still activate.
+            // Now, not on the first tick: a tap can land in between.
             for s in sats.iter() {
                 s.set_can_target(false);
             }
 
             if opening {
+                // First: an arc that is visible is what takes the touches.
+                fixed.set_visible(true);
                 scrim.add_css_class("kiosk-scrim-open");
                 scrim.set_can_target(true);
                 for s in sats.iter() {
@@ -444,30 +497,19 @@ where
                         for s in sats2.iter() {
                             s.set_visible(false);
                         }
+                        fixed2.set_visible(false);
                     }
                     glib::ControlFlow::Break
                 } else {
                     glib::ControlFlow::Continue
                 }
             });
-
-            if opening {
-                // On an idle: the members have not had a layout pass yet, and
-                // grab_focus on a not-yet-mappable widget fails silently.
-                if let Some(first) = sats.first().cloned() {
-                    glib::idle_add_local_once(move || {
-                        if first.is_visible() {
-                            first.grab_focus();
-                        }
-                    });
-                }
-            }
         }
     });
 
     Fan {
-        widget: fixed,
         trigger,
+        arc: fixed,
     }
 }
 
@@ -486,6 +528,7 @@ fn settle(
         s.set_can_target(takes_taps(opening, 1.0));
         s.set_visible(opening);
     }
+    fixed.set_visible(opening);
 }
 
 /// One member: a button the size of the whole box, drawing only a circle.
@@ -551,6 +594,39 @@ mod tests {
         (1280.0, 720.0),
         (1024.0, 768.0),
     ];
+
+    /// The trigger and the members are on different surfaces, so nothing but
+    /// this arithmetic keeps a trigger under its own members. Half a pixel is
+    /// what whole-pixel margins can cost; a wrong corner or a box not rounded
+    /// up costs more.
+    #[test]
+    fn a_trigger_sits_where_its_members_fan_out_from() {
+        for screen in SCREENS {
+            for members in 0..=6 {
+                for right in [false, true] {
+                    let g = if right {
+                        Geometry::bottom_right(members, screen)
+                    } else {
+                        Geometry::new(members, screen)
+                    };
+                    let (side, bottom) = g.trigger_margins(right);
+                    let (side, bottom) = (f64::from(side), f64::from(bottom));
+                    // The trigger's centre, back in the arc's own coordinates.
+                    let half = TRIGGER_DIAMETER / 2.0;
+                    let x = if right {
+                        g.width.ceil() - side - half
+                    } else {
+                        side + half
+                    };
+                    let y = g.height.ceil() - bottom - half;
+                    let what = format!("{members} members, right={right}, {screen:?}");
+                    assert!((x - g.trigger.0).abs() <= 0.5, "{what}: x {x}");
+                    assert!((y - g.trigger.1).abs() <= 0.5, "{what}: y {y}");
+                    assert!(side >= EDGE_INSET && bottom >= EDGE_INSET, "{what}");
+                }
+            }
+        }
+    }
 
     /// "Bounded by the left and bottom edges", asserted rather than eyeballed.
     #[test]

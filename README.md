@@ -41,7 +41,7 @@ check by looking at one laptop.
 kiosk is a `wlr-layer-shell` surface on the **`BOTTOM`** layer.
 
 ```
-OVERLAY    ─ (nothing)
+OVERLAY    ─ banner, progress, open menu  ← transparent wherever it shows nothing
 TOP        ─ cosmic-panel / dock          ← hidden while the kiosk runs
 ──────────── normal windows                ← come on top
 BOTTOM     ─ THE KIOSK                     ← "the desktop"
@@ -62,6 +62,14 @@ source rather than assumed — see [`docs/layer-shell-notes.md`](docs/layer-shel
 
 That last row is worth dwelling on: it is what stops an application in another VM from creating its
 own layer surface and covering the kiosk.
+
+"Apps come on top" has one exception the operator needs: what the kiosk has to say or ask must be
+seen whatever application is open. A banner, a progress card, an open corner menu, a confirmation
+and the Set Time card go on a second surface per output, on `OVERLAY`. It is transparent wherever
+it shows nothing, never has the keyboard, and takes touches only while a menu or a question is open
+— see [`docs/layer-shell-notes.md`](docs/layer-shell-notes.md#the-floating-surface). The corner buttons
+themselves stay on the desktop, as does the restart screen: an application over a corner hides its
+button.
 
 ## Building
 
@@ -111,7 +119,7 @@ A successful start logs:
 
 ```
 [INFO  ghaf_sfo_kiosk] layer-shell available, protocol version 4
-[INFO  ghaf_sfo_kiosk::outputs] output added (WINIT-0); creating a kiosk surface
+[INFO  ghaf_sfo_kiosk::outputs] output added (WINIT-0); creating its kiosk surfaces
 ```
 
 See [`docs/testing.md`](docs/testing.md) for what this does and does not prove.

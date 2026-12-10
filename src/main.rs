@@ -11,6 +11,7 @@ mod actions;
 mod banner;
 mod config;
 mod confirm;
+mod floating;
 mod jobstatus;
 mod outputs;
 mod progress;
