@@ -44,6 +44,12 @@ impl Touches {
     pub fn attach(&self, window: &gtk::ApplicationWindow) {
         self.window.replace(Some(window.downgrade()));
         self.taken.set(None);
+        // A new surface takes every touch until told otherwise.
+        let me = self.clone();
+        window.connect_realize(move |_| {
+            me.taken.set(None);
+            me.apply();
+        });
         self.apply();
     }
 

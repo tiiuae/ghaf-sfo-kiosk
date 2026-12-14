@@ -72,7 +72,7 @@ pub fn build_floating(
 #[must_use]
 pub fn take_touches(window: &gtk::ApplicationWindow, take: bool) -> bool {
     let Some(surface) = window.surface() else {
-        log::warn!("the floating surface is not on screen; its touches are left as they are");
+        log::warn!("the floating surface is not on screen; it will take every touch until it is asked again");
         return false;
     };
     let nowhere = gtk::cairo::Region::create();
