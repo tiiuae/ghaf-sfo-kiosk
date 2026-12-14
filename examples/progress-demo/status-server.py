@@ -15,13 +15,15 @@ import sys
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         job = self.rfile.readline().decode(errors="replace").strip()
-        status = pathlib.Path(sys.argv[1]) / job
+        reply = "none"
+        # Before the path: this check is what stops traversal.
         if not job.replace("-", "").isalnum():
             reply = "unknown-job"
-        elif status.is_file():
-            reply = status.read_text().splitlines()[0]
         else:
-            reply = "none"
+            status = pathlib.Path(sys.argv[1]) / job
+            lines = status.read_text().splitlines() if status.is_file() else []
+            if lines:
+                reply = lines[0]
         self.wfile.write(f"{reply}\n".encode())
 
 

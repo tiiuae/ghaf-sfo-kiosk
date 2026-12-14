@@ -125,7 +125,7 @@ impl Row {
     }
 }
 
-/// (job, its card), in the order the jobs first ran.
+/// (label, its card), in the order the jobs first ran.
 type Rows = Rc<RefCell<Vec<(String, Rc<Row>)>>>;
 
 /// One output's progress cards. Cheap to clone; clones are the same panel.

@@ -607,7 +607,7 @@ pub fn load(path: &Path) -> Result<Kiosk> {
         );
     }
 
-    let resolved = cfg
+    let mut resolved: Vec<(Option<String>, ResolvedButton)> = cfg
         .buttons
         .iter()
         .map(|b| {
@@ -673,6 +673,7 @@ pub fn load(path: &Path) -> Result<Kiosk> {
             )
         })
         .collect();
+    one_bar_per_label(&mut resolved);
 
     let (buttons, menus) = partition(resolved);
 
@@ -707,8 +708,15 @@ fn progress_refusal(source: &ProgressSource, action: &Action) -> Option<&'static
         Action::Givc { .. } => {}
         _ => return Some("only a GIVC job reports progress"),
     }
-    if source.host.trim().is_empty() || source.port == 0 {
+    if source.host.is_empty() || source.port == 0 {
         return Some("it needs a \"host\" and a \"port\"");
+    }
+    // GIO reads "host:port" out of the host, over the port given.
+    if source
+        .host
+        .contains(|c: char| c == ':' || c.is_whitespace())
+    {
+        return Some("\"host\" is one name or IPv4 address, with no port in it");
     }
     let job_ok = !source.job.is_empty()
         && source
@@ -725,12 +733,32 @@ fn progress_refusal(source: &ProgressSource, action: &Action) -> Option<&'static
 /// None with a warning. Dropped like a bad colour: the button still acts, it
 /// only shows no bar.
 fn usable_progress(b: &Button, action: &Action) -> Option<ProgressSource> {
-    let source = b.progress.as_ref()?;
-    if let Some(why) = progress_refusal(source, action) {
+    let mut source = b.progress.clone()?;
+    // So the host checked is the host asked.
+    source.host = source.host.trim().to_owned();
+    if let Some(why) = progress_refusal(&source, action) {
         log::warn!("button {:?}: ignoring \"progress\", {why}", b.id);
         return None;
     }
-    Some(source.clone())
+    Some(source)
+}
+
+/// Cards are keyed by label, so two buttons sharing one would share a card.
+/// The first keeps its bar.
+fn one_bar_per_label(resolved: &mut [(Option<String>, ResolvedButton)]) {
+    let mut seen: Vec<String> = Vec::new();
+    for (_, b) in resolved.iter_mut().filter(|(_, b)| b.progress.is_some()) {
+        if seen.contains(&b.label) {
+            log::warn!(
+                "button {:?}: ignoring \"progress\", another button with a bar is also labelled {:?}",
+                b.id,
+                b.label
+            );
+            b.progress = None;
+        } else {
+            seen.push(b.label.clone());
+        }
+    }
 }
 
 /// `b.tile_image` if it can be painted, else None with a warning. Dropped like a
@@ -1313,6 +1341,33 @@ mod tests {
     }
 
     #[test]
+    fn the_host_asked_is_the_host_checked() {
+        let source = progress_of(&format!(
+            r#""progress":{{"host":" flatpak-vm ","port":9957,"job":"clear"}},{CLEAR_JOB}"#
+        ))
+        .expect("spaces around a host are not a reason to drop it");
+        assert_eq!(source.host, "flatpak-vm");
+    }
+
+    #[test]
+    fn two_buttons_with_one_label_do_not_share_a_bar() {
+        let button = |id: &str, job: &str| {
+            format!(
+                r#"{{"id":"{id}","label":"Clear",
+                    "progress":{{"host":"flatpak-vm","port":9957,"job":"{job}"}},{CLEAR_JOB}}}"#
+            )
+        };
+        let k = parse(&format!(
+            r#"{{"version":1,"buttons":[{},{}]}}"#,
+            button("clear", "clear"),
+            button("clear-maps", "clear-maps")
+        ))
+        .unwrap();
+        assert!(k.buttons[0].progress.is_some());
+        assert!(k.buttons[1].progress.is_none());
+    }
+
+    #[test]
     fn a_button_without_progress_shows_no_bar() {
         assert!(progress_of(CLEAR_JOB).is_none());
     }
@@ -1326,6 +1381,8 @@ mod tests {
             r#"{"host":"flatpak-vm","port":9957}"#,
             r#"{"host":"flatpak-vm","port":9957,"job":"clear\nupdate"}"#,
             r#"{"host":"flatpak-vm","port":9957,"job":"Clear All"}"#,
+            r#"{"host":"flatpak-vm:1234","port":9957,"job":"clear"}"#,
+            r#"{"host":"flatpak vm","port":9957,"job":"clear"}"#,
         ] {
             assert!(
                 progress_of(&format!(r#""progress":{bad},{CLEAR_JOB}"#)).is_none(),

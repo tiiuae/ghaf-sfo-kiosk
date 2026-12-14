@@ -59,6 +59,8 @@ impl Banner {
     pub fn new() -> Self {
         let label = gtk::Label::new(None);
         label.set_wrap(true);
+        // Else one long word sets the banner's minimum width.
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.set_xalign(0.0);
 
         let revealer = gtk::Revealer::new();

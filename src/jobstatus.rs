@@ -162,13 +162,13 @@ pub fn parse(reply: &str) -> Result<Reply, String> {
         // u32 then clamped: 250 is a job overshooting, not a line to refuse.
         p => Some(p.parse::<u32>().map_err(|_| unparseable())?.min(100) as u8),
     };
-    // Shown in a label: no control characters, and no more than it has room for.
+    // Shown in a label: nothing that is not text, and no more than it has room for.
     let text: String = fields
         .next()
         .unwrap_or("")
         .trim()
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| fit_for_a_label(*c))
         .take(TEXT_CAP)
         .collect();
     Ok(Reply::Status(Status {
@@ -292,6 +292,16 @@ impl Watch {
             }
         }
     }
+}
+
+/// No control characters, nor the bidi and line-break ones `is_control`
+/// does not cover.
+fn fit_for_a_label(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 fn unknown(detail: &str) -> Update {
@@ -751,6 +761,11 @@ mod tests {
             panic!("a long line must still parse");
         };
         assert_eq!(long.text.len(), TEXT_CAP);
+        assert_eq!(
+            parse("a running 1 Copied \u{202E}gol\u{2066}s\u{2069}\u{200F}\u{2028}"),
+            status("a", Phase::Running, Some(1), "Copied gols"),
+            "text that reorders its neighbours must not reach a label"
+        );
     }
 
     #[test]
