@@ -157,7 +157,6 @@ Known limits:
 - **For the length of a menu's fold**, about a third of a second, the surface still takes touches
   and its members are already dead: a tap then does nothing.
 - **A member cannot be reached with Tab or the arrow keys**: the keyboard is on the other surface.
-- **A screen plugged in while a menu or a question is open** does not get a copy of it.
 - **A full-screen application is probably no longer scanned out directly**: there is always a
   surface above it to blend (`src/backend/kms/surface/mod.rs:1053-1056`). Not measured.
 

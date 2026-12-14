@@ -32,8 +32,8 @@ use crate::shutdown::{MonitorHold, Restarting};
 pub struct Broadcast {
     banners: Rc<RefCell<Vec<Banner>>>,
     panels: Rc<RefCell<Vec<Panel>>>,
-    /// (job, its last update) for every job still running, so a screen plugged
-    /// in mid-job shows the bar the others already have.
+    /// (button label, its last update) for every job still running, so a
+    /// screen plugged in mid-job shows the bar the others already have.
     running: Rc<RefCell<Vec<(String, Update)>>>,
 }
 
@@ -45,8 +45,8 @@ impl Broadcast {
     fn push_panel(&self, panel: Panel) {
         // Cloned first, as `banners` is.
         let running = self.running.borrow().clone();
-        for (job, update) in &running {
-            panel.update(job, update);
+        for (label, update) in &running {
+            panel.update(label, update);
         }
         self.panels.borrow_mut().push(panel);
     }
@@ -74,24 +74,24 @@ impl Reporter for Broadcast {
             b.error(message);
         }
     }
-    fn progress(&self, job: &str, update: &Update) {
+    fn progress(&self, label: &str, update: &Update) {
         {
             let mut running = self.running.borrow_mut();
-            running.retain(|(j, _)| j != job);
+            running.retain(|(l, _)| l != label);
             if update.is_running() {
-                running.push((job.to_owned(), update.clone()));
+                running.push((label.to_owned(), update.clone()));
             }
         }
         for p in &self.panels() {
-            p.update(job, update);
+            p.update(label, update);
         }
     }
-    fn job_closed(&self, job: &str) {
+    fn job_closed(&self, label: &str) {
         for b in &self.banners() {
-            b.job_closed(job);
+            b.job_closed(label);
         }
         for p in &self.panels() {
-            p.job_closed(job);
+            p.job_closed(label);
         }
     }
 }
@@ -100,6 +100,16 @@ impl Reporter for Broadcast {
 /// under the borrow.
 fn handles<T: Clone>(list: &RefCell<Vec<(String, T)>>) -> Vec<T> {
     list.borrow().iter().map(|(_, v)| v.clone()).collect()
+}
+
+/// Whether `id` is open on another output. `toggled` carries only changes, so
+/// a screen plugged in later has to ask.
+fn open_elsewhere<T>(
+    list: &RefCell<Vec<(String, T)>>,
+    id: &str,
+    is_open: impl Fn(&T) -> bool,
+) -> bool {
+    list.borrow().iter().any(|(i, v)| i == id && is_open(v))
 }
 
 type SetTimeModels = Rc<RefCell<Vec<(String, Rc<Model>)>>>;
@@ -224,6 +234,7 @@ impl Shared {
 
     /// Register one output's fan and link it to its peers on other outputs.
     pub fn register_fan(&self, menu_id: &str, fan: &Fan) {
+        let open = open_elsewhere(&self.fans, menu_id, Fan::is_open);
         self.fans
             .borrow_mut()
             .push((menu_id.to_owned(), fan.clone()));
@@ -245,6 +256,9 @@ impl Shared {
                 }
             }
         });
+        if open {
+            fan.set_open(true);
+        }
     }
 
     /// Register one output's confirmation card and link it to its peers.
@@ -254,6 +268,7 @@ impl Shared {
     /// menu: the other screen would show an unguarded kiosk while a
     /// destructive question sat unanswered on this one.
     pub fn register_confirm(&self, button_id: &str, confirm: &Confirm) {
+        let open = open_elsewhere(&self.confirms, button_id, Confirm::is_open);
         self.confirms
             .borrow_mut()
             .push((button_id.to_owned(), confirm.clone()));
@@ -275,12 +290,16 @@ impl Shared {
                 }
             }
         });
+        if open {
+            confirm.set_open(true);
+        }
     }
 
     /// Register one output's Set Time card and link it to its peers, so the
     /// same button's card opens and closes on every screen at once -- the same
     /// shape and reason as `register_confirm`.
     pub fn register_settime(&self, button_id: &str, settime: &SetTime) {
+        let open = open_elsewhere(&self.settimes, button_id, SetTime::is_open);
         self.settimes
             .borrow_mut()
             .push((button_id.to_owned(), settime.clone()));
@@ -299,6 +318,9 @@ impl Shared {
                 }
             }
         });
+        if open {
+            settime.set_open(true);
+        }
     }
 
     /// Register one output's restart screen. Driven by the marker-file watch
@@ -346,7 +368,24 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use super::Shared;
+    use std::cell::{Cell, RefCell};
+
+    use super::{open_elsewhere, Shared};
+
+    #[test]
+    fn a_new_screen_opens_what_is_open_on_another() {
+        let cards = RefCell::new(vec![
+            ("clear".to_owned(), Cell::new(false)),
+            ("clear".to_owned(), Cell::new(true)),
+            ("set-time".to_owned(), Cell::new(false)),
+        ]);
+        assert!(open_elsewhere(&cards, "clear", Cell::get));
+        assert!(
+            !open_elsewhere(&cards, "set-time", Cell::get),
+            "another button's open card is not this one's"
+        );
+        assert!(!open_elsewhere(&cards, "power", Cell::get));
+    }
 
     #[test]
     fn the_same_button_id_shares_one_busy_flag() {
