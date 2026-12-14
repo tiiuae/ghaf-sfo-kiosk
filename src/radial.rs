@@ -441,6 +441,8 @@ where
                     s.set_visible(true);
                 }
             } else {
+                // Shared with the other fans. An open arc takes every touch,
+                // so a tap cannot open a second one; a key still can.
                 scrim.remove_css_class("kiosk-scrim-open");
                 scrim.set_can_target(false);
             }

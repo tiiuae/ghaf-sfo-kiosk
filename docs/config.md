@@ -98,16 +98,19 @@ becomes an xdg_toplevel, listed in alt-tab. The card is on the kiosk's floating 
 Four things worth knowing, because none of them is visible in the JSON:
 
 - **It appears on every output.** The same button's card on two screens opens, cancels and confirms
-  as one, the way a menu already does. Confirming on either screen runs the action exactly once.
+  as one, the way a menu already does, and a screen plugged in while it is up shows it too.
+  Confirming on either screen runs the action exactly once.
 - **Dismissal only ever cancels.** The cancel button, a tap on the dimmed area, and Escape all
   cancel; nothing but the confirm button acts. A stray tap is therefore always the safe outcome.
+  (Escape works only while the kiosk has the keyboard, which a touch does not give it: a card
+  opened by touch is cancelled by touch. See [`layer-shell-notes.md`](layer-shell-notes.md).)
 - **It shows over whatever application is open**, and dims it; while it is up it has every touch.
 - **The confirm button is dead for the first 600 ms**, and visibly dimmed while it is. A double tap
   is roughly 250–500 ms, so a second contact from the same gesture cannot reach it. The card also
   sits at the bottom of the surface, where the grid never puts a tile and SFO's one confirming
   member, Clear, sits at the top of its arc, so a second tap at the button's own coordinates lands
   on the dimmed area and cancels. Two guarantees rather than one:
-  the geometric half would not survive a future layout change.
+  the geometric half would not survive a layout change, or Clear moving down its arc.
 
 `confirm` on a `menu` trigger, or on a button whose action did not resolve, is ignored with a
 warning — neither runs anything, so there would be nothing to confirm.
@@ -179,7 +182,8 @@ what they get to read it. A job that is not awaited keeps the fifteen.
 
 `progress` is honoured on a `givc-app` or `givc-service` job only. On a `single_instance` launcher,
 an `exec` or anything that runs nothing it is ignored with a warning, as is one with no host, no
-port, or a job name outside `[a-z0-9-]+`. With `progress`, `await_completion` no longer decides what
+port, a host with a port or a space in it, or a job name outside `[a-z0-9-]+`. Two buttons with the
+same label cannot both show a bar: the second one's `progress` is ignored. With `progress`, `await_completion` no longer decides what
 is _said_ — the job's own last word does, and no "finished" banner follows. It only keeps the
 button busy until the job is gone. The one exception is a status socket that gives no usable answer
 before the start: the job then runs as it does without `progress`, and the card says its progress
