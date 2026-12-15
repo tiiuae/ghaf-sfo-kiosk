@@ -6,7 +6,9 @@
     "show_battery": true,
     "show_network": true
   },
-  "layout": { "columns": 3 },
+  "layout": {
+    "columns": 2
+  },
   "buttons": [
     {
       "id": "plan",
@@ -44,38 +46,47 @@
       }
     },
     {
-      "id": "clear",
-      "label": "Clear",
-      "icon": "edit-clear-all-symbolic",
-      "description": "Delete working files",
-      "confirm": {
-        "message": "Delete all mission working files?",
-        "detail": "Plans and the Mission Planner autosave will be permanently removed."
-      },
-      "action": {
-        "kind": "givc-service",
-        "vm": "flatpak-vm",
-        "app": "sfo-clear.service",
-        "givc_cli": [
-          "/run/current-system/sw/bin/givc-cli",
-          "--name",
-          "admin-vm"
-        ]
-      }
-    },
-    {
       "id": "settings",
       "label": "Settings",
       "icon": "emblem-system-symbolic",
-      "description": "Network, updates and power",
-      "action": { "kind": "menu" }
+      "description": "Network, time, updates and power",
+      "action": {
+        "kind": "menu"
+      }
+    },
+    {
+      "id": "transfer",
+      "label": "Transfer",
+      "icon": "drive-removable-media-symbolic",
+      "description": "Export, import and clear mission files",
+      "action": {
+        "kind": "menu"
+      }
     },
     {
       "id": "network",
       "label": "Network",
       "icon": "network-wireless-symbolic",
       "menu": "settings",
-      "action": { "kind": "exec", "argv": ["cosmic-settings", "network"] }
+      "action": {
+        "kind": "exec",
+        "argv": ["cosmic-settings", "network"]
+      }
+    },
+    {
+      "id": "set-time",
+      "label": "Set Time",
+      "icon": "preferences-system-time-symbolic",
+      "description": "Set the system clock",
+      "menu": "settings",
+      "action": {
+        "kind": "set-time",
+        "host": "net-vm",
+        "port": 9955,
+        "reboot_threshold_sec": 1800,
+        "verdict_host": "ghaf-host",
+        "verdict_port": 9956
+      }
     },
     {
       "id": "update",
@@ -83,6 +94,11 @@
       "icon": "software-update-available-symbolic",
       "description": "Install newer applications from the SSD",
       "menu": "settings",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "update-apps"
+      },
       "action": {
         "kind": "givc-app",
         "vm": "flatpak-vm",
@@ -96,12 +112,121 @@
       }
     },
     {
+      "id": "lock",
+      "label": "Lock",
+      "icon": "system-lock-screen-symbolic",
+      "description": "Lock the screen",
+      "menu": "settings",
+      "action": {
+        "kind": "exec",
+        "argv": ["loginctl", "lock-session"]
+      }
+    },
+    {
       "id": "power",
       "label": "Power",
       "icon": "system-shutdown-symbolic",
-      "description": "Lock, log out, restart or shut down",
+      "description": "Restart or shut down",
       "menu": "settings",
-      "action": { "kind": "exec", "argv": ["cosmic-applet-power"] }
+      "action": {
+        "kind": "exec",
+        "argv": ["cosmic-osd", "shutdown"]
+      }
+    },
+    {
+      "id": "export",
+      "label": "Export Logs",
+      "icon": "document-save-symbolic",
+      "description": "Copy telemetry logs to the mission medium",
+      "menu": "transfer",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "export-logs"
+      },
+      "action": {
+        "kind": "givc-app",
+        "vm": "flatpak-vm",
+        "app": "sfo-export-logs",
+        "await_completion": true,
+        "givc_cli": [
+          "/run/current-system/sw/bin/givc-cli",
+          "--name",
+          "admin-vm"
+        ]
+      }
+    },
+    {
+      "id": "export-missions",
+      "label": "Export Plans",
+      "icon": "document-send-symbolic",
+      "description": "Copy mission plans to the mission medium",
+      "menu": "transfer",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "export-missions"
+      },
+      "action": {
+        "kind": "givc-app",
+        "vm": "flatpak-vm",
+        "app": "sfo-export-missions",
+        "await_completion": true,
+        "givc_cli": [
+          "/run/current-system/sw/bin/givc-cli",
+          "--name",
+          "admin-vm"
+        ]
+      }
+    },
+    {
+      "id": "import-missions",
+      "label": "Import Plans",
+      "icon": "folder-open-symbolic",
+      "description": "Copy mission plans from the mission medium",
+      "menu": "transfer",
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "import-missions"
+      },
+      "action": {
+        "kind": "givc-app",
+        "vm": "flatpak-vm",
+        "app": "sfo-import-missions",
+        "await_completion": true,
+        "givc_cli": [
+          "/run/current-system/sw/bin/givc-cli",
+          "--name",
+          "admin-vm"
+        ]
+      }
+    },
+    {
+      "id": "clear",
+      "label": "Clear",
+      "icon": "edit-delete-symbolic",
+      "description": "Delete mission working files",
+      "menu": "transfer",
+      "confirm": {
+        "message": "Delete all mission working files?",
+        "detail": "Plans, telemetry logs and the Mission Planner autosave will be permanently removed."
+      },
+      "progress": {
+        "host": "flatpak-vm",
+        "port": 9957,
+        "job": "clear"
+      },
+      "action": {
+        "kind": "givc-service",
+        "vm": "flatpak-vm",
+        "app": "sfo-clear.service",
+        "givc_cli": [
+          "/run/current-system/sw/bin/givc-cli",
+          "--name",
+          "admin-vm"
+        ]
+      }
     }
   ]
 }

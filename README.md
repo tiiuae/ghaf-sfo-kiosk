@@ -20,17 +20,17 @@ change there, not here.
 │ SFO                 12:45              ▂▄   87%    │  status bar
 ├────────────────────────────────────────────────────┤
 │                                                    │
-│    ┏━━━━━━━━━━┓  ┏━━━━━━━━━━┓  ┏━━━━━━━━━━┓        │  the grid: the work
-│    ┃    ◉     ┃  ┃    ▶     ┃  ┃    ✕     ┃        │
-│    ┃   Plan   ┃  ┃  Launch  ┃  ┃  Clear   ┃        │
-│    ┗━━━━━━━━━━┛  ┗━━━━━━━━━━┛  ┗━━━━━━━━━━┛        │
+│          ┏━━━━━━━━━━┓      ┏━━━━━━━━━━┓            │  the grid: the work
+│          ┃    ◉     ┃      ┃    ▶     ┃            │
+│          ┃   Plan   ┃      ┃  Launch  ┃            │
+│          ┗━━━━━━━━━━┛      ┗━━━━━━━━━━┛            │
 │                                                    │
-│  (⚙)                                               │  a corner menu:
+│  (⚙)                                          (⇄)  │  corner menus:
 └────────────────────────────────────────────────────┘  everything else
 ```
 
-The trigger fans its members out along a quarter arc bounded by the left and bottom edges. Which
-buttons are in the grid and which are behind the trigger is a decision in the config, not here — see
+Each trigger fans its members out along a quarter arc bounded by its own two screen edges. Which
+buttons are in the grid and which are behind a trigger is a decision in the config, not here — see
 [Menus](docs/config.md#menus). The arc arithmetic lives in `src/radial.rs` with no GTK in it, so
 "every member stays on screen" and "no two icons touch" are unit tests rather than something you
 check by looking at one laptop.
@@ -41,7 +41,7 @@ check by looking at one laptop.
 kiosk is a `wlr-layer-shell` surface on the **`BOTTOM`** layer.
 
 ```
-OVERLAY    ─ (nothing)
+OVERLAY    ─ what the kiosk says or asks  ← transparent wherever it shows nothing
 TOP        ─ cosmic-panel / dock          ← hidden while the kiosk runs
 ──────────── normal windows                ← come on top
 BOTTOM     ─ THE KIOSK                     ← "the desktop"
@@ -62,6 +62,14 @@ source rather than assumed — see [`docs/layer-shell-notes.md`](docs/layer-shel
 
 That last row is worth dwelling on: it is what stops an application in another VM from creating its
 own layer surface and covering the kiosk.
+
+"Apps come on top" has one exception the operator needs: what the kiosk has to say or ask must be
+seen whatever application is open. A banner, a progress card, an open corner menu, a confirmation
+and the Set Time card go on a second surface per output, on `OVERLAY`. It is transparent wherever
+it shows nothing, never has the keyboard, and takes touches only while a menu or a question is open
+— see [`docs/layer-shell-notes.md`](docs/layer-shell-notes.md#the-floating-surface). The corner buttons
+themselves stay on the desktop: an application over a corner hides its button. The restart screen
+stays there too, so it covers the desktop and never the applications.
 
 ## Building
 
@@ -111,7 +119,7 @@ A successful start logs:
 
 ```
 [INFO  ghaf_sfo_kiosk] layer-shell available, protocol version 4
-[INFO  ghaf_sfo_kiosk::outputs] output added (WINIT-0); creating a kiosk surface
+[INFO  ghaf_sfo_kiosk::outputs] output added (WINIT-0); creating its kiosk surfaces
 ```
 
 See [`docs/testing.md`](docs/testing.md) for what this does and does not prove.

@@ -10,10 +10,13 @@
 // ICON_DIAMETER.
 
 pub const CSS: &str = "
-window.kiosk-root {
-    background-color: #10141a;
-    color: #e8ecf1;
-}
+/* Both surfaces: what is on the floating one inherits from its own window. */
+window.kiosk-root, window.kiosk-floating { color: #e8ecf1; }
+window.kiosk-root { background-color: #10141a; }
+/* Transparent wherever it shows nothing: the applications are underneath. */
+window.kiosk-floating { background: none; }
+/* Faint, but not clear: GTK drops a fully transparent colour. See floating.rs. */
+.kiosk-floating-pixel { background-color: rgba(0, 0, 0, 0.01); }
 .kiosk-statusbar {
     padding: 10px 20px;
     background-color: #161b23;
@@ -75,9 +78,8 @@ window.kiosk-root {
 
 /* ── the radial menu ─────────────────────────────────────────────────────── */
 /*
- * The scrim stays mapped and fades by opacity, so the transition is CSS rather
- * than another tick callback. can_target(false) while closed stops an invisible
- * sheet eating every click on the grid.
+ * The scrim fades by opacity, so the transition is CSS rather than another
+ * tick callback. Invisible is not untouchable: can_target(false) while closed.
  */
 .kiosk-scrim {
     background-color: rgba(6, 9, 13, 0.66);
@@ -148,6 +150,47 @@ window.kiosk-root {
 .kiosk-banner label { padding: 12px 20px; font-size: 15px; }
 .kiosk-banner-info label { background-color: #1b3048; }
 .kiosk-banner-error label { background-color: #4a1f26; color: #ffd9dd; }
+
+/* ── the progress cards ──────────────────────────────────────────────────── */
+/*
+ * floating.rs gives this box the grid's width, so the side padding is what lines a
+ * card up with the tiles: .kiosk-grid's 40px plus a flowboxchild's own 3px.
+ */
+.kiosk-progress { padding: 0 43px; }
+.kiosk-progress-card {
+    padding: 18px 24px 20px 24px;
+    margin-bottom: 12px;
+    border-radius: 18px;
+    background-color: #1d2530;
+    border: 1px solid #2b3542;
+}
+.kiosk-progress-title { font-size: 20px; font-weight: bold; color: #f2f6fa; }
+.kiosk-progress-state { font-size: 20px; font-weight: bold; color: #6ea8ff; }
+.kiosk-progress-detail { font-size: 16px; color: #c2ccd8; }
+.kiosk-progress-card progressbar trough {
+    min-height: 16px;
+    border-radius: 8px;
+    border: none;
+    background-color: #10141a;
+    background-image: none;
+}
+/* min-width: GTK measures a pulsing bar's block negative without it. */
+.kiosk-progress-card progressbar progress {
+    min-width: 16px;
+    min-height: 16px;
+    border-radius: 8px;
+    border: none;
+    background-color: #6ea8ff;
+    background-image: none;
+}
+.kiosk-progress-done progressbar progress { background-color: #3fb27f; }
+.kiosk-progress-done .kiosk-progress-state { color: #3fb27f; }
+.kiosk-progress-failed progressbar progress { background-color: #c8414f; }
+/* The error banner's text colour, as .kiosk-confirm-yes uses it. */
+.kiosk-progress-failed .kiosk-progress-state,
+.kiosk-progress-failed .kiosk-progress-detail { color: #ffd9dd; }
+.kiosk-progress-cancelled .kiosk-progress-state { color: #c2ccd8; }
+.kiosk-progress-unknown .kiosk-progress-state { color: #e0b252; }
 
 /* ── the confirmation ────────────────────────────────────────────────────── */
 /*

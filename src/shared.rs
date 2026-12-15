@@ -21,35 +21,95 @@ use gtk::prelude::*;
 use crate::actions::{Busy, Reporter};
 use crate::banner::Banner;
 use crate::confirm::Confirm;
+use crate::jobstatus::Update;
+use crate::progress::Panel;
 use crate::radial::Fan;
 use crate::settime::{Model, SetTime};
 use crate::shutdown::{MonitorHold, Restarting};
 
 /// A `Reporter` that says the same thing on every output.
 #[derive(Clone, Default)]
-pub struct Broadcast(Rc<RefCell<Vec<Banner>>>);
+pub struct Broadcast {
+    banners: Rc<RefCell<Vec<Banner>>>,
+    panels: Rc<RefCell<Vec<Panel>>>,
+    /// (button label, its last update) for every job still running, so a
+    /// screen plugged in mid-job shows the bar the others already have.
+    running: Rc<RefCell<Vec<(String, Update)>>>,
+}
 
 impl Broadcast {
-    fn push(&self, banner: Banner) {
-        self.0.borrow_mut().push(banner);
+    fn push_banner(&self, banner: Banner) {
+        self.banners.borrow_mut().push(banner);
+    }
+
+    fn push_panel(&self, panel: Panel) {
+        // Cloned first, as `banners` is.
+        let running = self.running.borrow().clone();
+        for (label, update) in &running {
+            panel.update(label, update);
+        }
+        self.panels.borrow_mut().push(panel);
+    }
+
+    /// A snapshot: a banner's timer callback can re-enter, and a borrow held
+    /// across a call into one would panic.
+    fn banners(&self) -> Vec<Banner> {
+        self.banners.borrow().clone()
+    }
+
+    /// A snapshot, as `banners`.
+    fn panels(&self) -> Vec<Panel> {
+        self.panels.borrow().clone()
     }
 }
 
 impl Reporter for Broadcast {
     fn info(&self, message: &str) {
-        // Collected first: a banner's timer callback can re-enter, and holding
-        // the borrow across `info` would panic.
-        let banners: Vec<Banner> = self.0.borrow().clone();
-        for b in &banners {
+        for b in &self.banners() {
             b.info(message);
         }
     }
     fn error(&self, message: &str) {
-        let banners: Vec<Banner> = self.0.borrow().clone();
-        for b in &banners {
+        for b in &self.banners() {
             b.error(message);
         }
     }
+    fn progress(&self, label: &str, update: &Update) {
+        {
+            let mut running = self.running.borrow_mut();
+            running.retain(|(l, _)| l != label);
+            if update.is_running() {
+                running.push((label.to_owned(), update.clone()));
+            }
+        }
+        for p in &self.panels() {
+            p.update(label, update);
+        }
+    }
+    fn job_closed(&self, label: &str) {
+        for b in &self.banners() {
+            b.job_closed(label);
+        }
+        for p in &self.panels() {
+            p.job_closed(label);
+        }
+    }
+}
+
+/// The values of a keyed list, cloned out so that nothing called on them runs
+/// under the borrow.
+fn handles<T: Clone>(list: &RefCell<Vec<(String, T)>>) -> Vec<T> {
+    list.borrow().iter().map(|(_, v)| v.clone()).collect()
+}
+
+/// Whether `id` is open on another output. `toggled` carries only changes, so
+/// a screen plugged in later has to ask.
+fn open_elsewhere<T>(
+    list: &RefCell<Vec<(String, T)>>,
+    id: &str,
+    is_open: impl Fn(&T) -> bool,
+) -> bool {
+    list.borrow().iter().any(|(i, v)| i == id && is_open(v))
 }
 
 type SetTimeModels = Rc<RefCell<Vec<(String, Rc<Model>)>>>;
@@ -103,7 +163,12 @@ impl Shared {
     }
 
     pub fn register_banner(&self, banner: Banner) {
-        self.reporter.push(banner);
+        self.reporter.push_banner(banner);
+    }
+
+    /// One output's progress cards; a job already running is shown at once.
+    pub fn register_progress(&self, panel: Panel) {
+        self.reporter.push_panel(panel);
     }
 
     /// The one `Busy` flag for this button id, shared across every output.
@@ -137,16 +202,20 @@ impl Shared {
     /// Drop registrations whose surface has been destroyed.
     ///
     /// Unplugging a screen destroys its window (outputs.rs); without this, every
-    /// replug grows both lists and banners are "shown" on dead surfaces. No root
+    /// replug grows every list and banners are "shown" on dead surfaces. No root
     /// is GTK's cheapest liveness test.
     pub fn prune(&self) {
         self.reporter
-            .0
+            .banners
             .borrow_mut()
             .retain(|b| b.revealer.root().is_some());
+        self.reporter
+            .panels
+            .borrow_mut()
+            .retain(|p| p.widget.root().is_some());
         self.fans
             .borrow_mut()
-            .retain(|(_, f)| f.widget.root().is_some());
+            .retain(|(_, f)| f.trigger.root().is_some());
         // Unlike `busy`, a confirm holds a widget -- so it is pruned, for the
         // reason busy is not.
         self.confirms
@@ -165,6 +234,7 @@ impl Shared {
 
     /// Register one output's fan and link it to its peers on other outputs.
     pub fn register_fan(&self, menu_id: &str, fan: &Fan) {
+        let open = open_elsewhere(&self.fans, menu_id, Fan::is_open);
         self.fans
             .borrow_mut()
             .push((menu_id.to_owned(), fan.clone()));
@@ -186,6 +256,9 @@ impl Shared {
                 }
             }
         });
+        if open {
+            fan.set_open(true);
+        }
     }
 
     /// Register one output's confirmation card and link it to its peers.
@@ -195,6 +268,7 @@ impl Shared {
     /// menu: the other screen would show an unguarded kiosk while a
     /// destructive question sat unanswered on this one.
     pub fn register_confirm(&self, button_id: &str, confirm: &Confirm) {
+        let open = open_elsewhere(&self.confirms, button_id, Confirm::is_open);
         self.confirms
             .borrow_mut()
             .push((button_id.to_owned(), confirm.clone()));
@@ -216,12 +290,16 @@ impl Shared {
                 }
             }
         });
+        if open {
+            confirm.set_open(true);
+        }
     }
 
     /// Register one output's Set Time card and link it to its peers, so the
     /// same button's card opens and closes on every screen at once -- the same
     /// shape and reason as `register_confirm`.
     pub fn register_settime(&self, button_id: &str, settime: &SetTime) {
+        let open = open_elsewhere(&self.settimes, button_id, SetTime::is_open);
         self.settimes
             .borrow_mut()
             .push((button_id.to_owned(), settime.clone()));
@@ -240,6 +318,9 @@ impl Shared {
                 }
             }
         });
+        if open {
+            settime.set_open(true);
+        }
     }
 
     /// Register one output's restart screen. Driven by the marker-file watch
@@ -252,10 +333,19 @@ impl Shared {
         self.restarting.borrow_mut().push(restarting);
     }
 
+    /// Close every menu and question: they are on the floating surface, above
+    /// the restart screen that is meant to cover them.
+    fn close_floating(&self) {
+        handles(&self.fans).iter().for_each(Fan::close);
+        handles(&self.confirms).iter().for_each(Confirm::close);
+        handles(&self.settimes).iter().for_each(SetTime::close);
+    }
+
     /// Raise the restart screen on every output. Cloned out of the cell first,
-    /// matching `Broadcast::info`: a `show` must not run while the borrow is held.
+    /// as `Broadcast::banners` is: a `show` must not run while the borrow is held.
     pub fn show_restarting(&self) {
         self.restart_pending.set(true);
+        self.close_floating();
         let all: Vec<Restarting> = self.restarting.borrow().clone();
         for r in &all {
             r.show();
@@ -278,7 +368,24 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use super::Shared;
+    use std::cell::{Cell, RefCell};
+
+    use super::{open_elsewhere, Shared};
+
+    #[test]
+    fn a_new_screen_opens_what_is_open_on_another() {
+        let cards = RefCell::new(vec![
+            ("clear".to_owned(), Cell::new(false)),
+            ("clear".to_owned(), Cell::new(true)),
+            ("set-time".to_owned(), Cell::new(false)),
+        ]);
+        assert!(open_elsewhere(&cards, "clear", Cell::get));
+        assert!(
+            !open_elsewhere(&cards, "set-time", Cell::get),
+            "another button's open card is not this one's"
+        );
+        assert!(!open_elsewhere(&cards, "power", Cell::get));
+    }
 
     #[test]
     fn the_same_button_id_shares_one_busy_flag() {
