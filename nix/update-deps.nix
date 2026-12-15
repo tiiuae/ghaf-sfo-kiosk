@@ -136,15 +136,20 @@ writeShellApplication {
       # only moves a requirement that the latest release no longer satisfies,
       # which is a subset of what `cargo update` does on its own.
       #
-      # --pinned is deliberately NOT passed. cargo-upgrade honours rust-version
-      # in Cargo.toml, so "latest" to it means "latest release that still builds
-      # on the declared MSRV" -- and a requirement already ahead of that gets
-      # reported as pinned. Adding --pinned would rewrite those *downwards*.
+      # cargo-upgrade honours rust-version in Cargo.toml, so "latest" to it
+      # means "latest release that still builds on the declared MSRV", and a
+      # requirement already ahead of that is rewritten *downwards* -- which is
+      # how a stale rust-version silently reverts a dependabot bump. --pinned
+      # does not govern this; keeping rust-version current is what does.
+      #
+      # --recursive false: the lock below is `cargo update`'s job. The recursive
+      # pass cannot resolve a lock that pins a yanked crate, and aborts the run
+      # one step before the update that would have moved off it.
       #
       # --verbose prints the old req / latest / new req table. Without it a run
       # that changed nothing looks the same as a run that had nothing to change.
-      log "$BLUE" "cargo upgrade --incompatible --verbose"
-      cargo upgrade --incompatible --verbose
+      log "$BLUE" "cargo upgrade --incompatible --verbose --recursive false"
+      cargo upgrade --incompatible --verbose --recursive false
     fi
 
     log "$BLUE" "cargo update"
