@@ -5,10 +5,10 @@ name = "ghaf-sfo-kiosk"
 version = "0.1.0"
 edition = "2021"
 # The floor the dependency tree imposes, not the toolchain we happen to build
-# with: the gtk4 0.11 stack declares 1.92, and nothing in the locked graph
+# with: gtk4-layer-shell 0.9 declares 1.93, and nothing in the locked graph
 # declares more. `cargo upgrade` filters candidate releases by this field, so
 # letting it go stale silently caps every dependency -- see nix/update-deps.nix.
-rust-version = "1.92"
+rust-version = "1.93"
 license = "Apache-2.0"
 description = "A config-driven kiosk shell for Ghaf-based SFO laptops"
 publish = false
